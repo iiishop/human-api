@@ -72,6 +72,25 @@ func TestRecovery(t *testing.T) {
 	if _, e = s.Apply(a, "remote"); e != core.Conflict {
 		t.Fatal(e)
 	}
+	if e = s.Skip(d); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.Close(); e != nil {
+		t.Fatal(e)
+	}
+	reopened, e := Open(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer reopened.Close()
+	history, e := reopened.Audit(r.ID)
+	if e != nil || len(history) != 4 || history[1].Event != "reminder" || history[2].Event != "delivered_request" || history[3].Channel != "remote" {
+		t.Fatal(history, e)
+	}
+	delivered, e := reopened.Deliveries()
+	if e != nil || len(delivered[r.ID]) != 1 || delivered[r.ID][0] != "remote" {
+		t.Fatal(delivered, e)
+	}
 }
 
 func TestConcurrentWriters(t *testing.T) {
@@ -169,5 +188,33 @@ func TestRetryIsolation(t *testing.T) {
 	}
 	if d, _, e = s.Pending(); e != nil || d.Request.ID != other.ID {
 		t.Fatal("unrelated request blocked", e)
+	}
+}
+
+func TestLegacySigningConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db")
+	s, e := Open(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.db.Exec(`INSERT INTO channels VALUES('old','{"type":"webhook","enabled":true,"secret":"legacy-fixture","url":"https://example.invalid"}')`); e != nil {
+		t.Fatal(e)
+	}
+	s.Close()
+	s, e = Open(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	q, e := s.Create(core.Create{Kind: "ask", Title: "test"})
+	if e != nil || len(q.Channels) != 1 || q.Channels[0] != "local" {
+		t.Fatal(q, e)
+	}
+	all, e := s.Channels()
+	if e != nil || all["old"].Enabled || all["old"].Secret != "" || all["old"].URL == "" {
+		t.Fatal("unsafe legacy config", e)
+	}
+	if e = s.Configure("raw", core.Config{Type: "webhook", Secret: "legacy-fixture"}); e != core.Invalid {
+		t.Fatal(e)
 	}
 }

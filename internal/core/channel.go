@@ -3,12 +3,14 @@ package core
 import "context"
 
 type Config struct {
-	Receipts bool              `json:"receipts,omitempty"`
-	Type     string            `json:"type"`
-	Enabled  bool              `json:"enabled"`
-	URL      string            `json:"url,omitempty"`
-	Secret   string            `json:"secret,omitempty"`
-	Fields   map[string]string `json:"fields,omitempty"`
+	Receipts  bool              `json:"receipts,omitempty"`
+	Type      string            `json:"type"`
+	Enabled   bool              `json:"enabled"`
+	URL       string            `json:"url,omitempty"`
+	SecretEnv string            `json:"secret_env,omitempty"`
+	Legacy    bool              `json:"-"`
+	Secret    string            `json:"secret,omitempty"`
+	Fields    map[string]string `json:"fields,omitempty"`
 }
 
 type Delivery struct {

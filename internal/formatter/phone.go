@@ -33,6 +33,9 @@ func source(s string) string {
 func Correction(r core.HumanRequest) string {
 	switch r.Kind {
 	case "choose", "review":
+		if r.Constraints.RequireAnnotate {
+			return Hint(r)
+		}
 		return "请引用原提问，重发全部编号，如 " + example(r)
 	case "confirm":
 		return "请引用原提问回 " + confirmation
@@ -48,6 +51,12 @@ func Hint(r core.HumanRequest) string {
 	case "confirm":
 		return "引用本条回复 " + confirmation
 	case "choose", "review":
+		if r.Constraints.RequireAnnotate {
+			return "须在本机卡片选图并填写区域批注。"
+		}
+		if r.Constraints.Ordered {
+			return "引用本条按优先级回复编号，如 " + example(r)
+		}
 		return "引用本条回复编号，如 " + example(r)
 	default:
 		return "引用本条回复" + inputHint(r)

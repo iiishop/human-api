@@ -100,6 +100,7 @@ func start(t *testing.T) service {
 }
 
 func TestFirstResponse(t *testing.T) {
+	t.Setenv("HUMAN_WEBHOOK_TEST", "synthetic")
 	s := start(t)
 	db, e := sql.Open("sqlite", s.path)
 	if e != nil {
@@ -129,7 +130,7 @@ func TestFirstResponse(t *testing.T) {
 	}))
 	defer hook.Close()
 	for _, name := range []string{"bridge", "witness"} {
-		code, b := call("PUT", s.url+"/api/channels/"+name, obj{"type": "webhook", "enabled": true, "url": hook.URL, "secret": "synthetic"})
+		code, b := call("PUT", s.url+"/api/channels/"+name, obj{"type": "webhook", "enabled": true, "url": hook.URL, "secret_env": "HUMAN_WEBHOOK_TEST"})
 		if code != 200 || bytes.Contains(b, []byte("synthetic")) {
 			t.Fatalf("%d %s", code, b)
 		}
@@ -192,7 +193,7 @@ func TestCLI(t *testing.T) {
 		{[]string{"ask", "why"}, []string{"respond", "--text", "ok"}, 0, "answered"},
 		{[]string{"choose", "pick", "--options", "a,b,c", "--multi", "--min", "1", "--max", "2"}, []string{"respond", "--select", "1,3"}, 0, "answered"},
 		{[]string{"confirm", "change", "--danger", "--diff", file}, []string{"respond", "--action", "approve"}, 0, "answered"},
-		{[]string{"review", file, file, "--select", "1", "--annotate"}, []string{"respond", "--json", `{"selected":[2],"annotations":[{"index":2,"x":0.2,"y":0,"width":0.5,"height":1}]}`}, 0, "answered"},
+		{[]string{"review", file, file, "--select", "1", "--annotate"}, []string{"respond", "--json", `{"selected":[2],"annotations":[{"index":2,"x":0.2,"y":0,"width":0.5,"height":1,"note":"edge"}]}`}, 0, "answered"},
 		{[]string{"input", "notes", "--multiline", "--allow-file"}, []string{"respond", "--text", "line1\nline2", "--attach", file}, 0, "answered"},
 		{[]string{"confirm", "reject"}, []string{"respond", "--action", "reject"}, 2, "rejected"},
 		{[]string{"ask", "timeout", "--timeout", "150ms"}, nil, 3, "expired"},

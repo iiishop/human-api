@@ -26,6 +26,7 @@ import (
 type Server struct {
 	Store    *store.Store
 	Registry core.ChannelRegistry
+	Web      *os.Root
 	Root     *os.Root
 	ctx      context.Context
 	mu       sync.Mutex
@@ -60,6 +61,16 @@ func (s *Server) Start(ctx context.Context) (http.Handler, error) {
 		}
 	}()
 	m := http.NewServeMux()
+	if s.Web != nil {
+		assets := http.FileServerFS(s.Web.FS())
+		for _, route := range []string{"GET /{$}", "GET /r/{id}", "GET /history", "GET /channels"} {
+			m.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, s.Web.FS(), "index.html") })
+		}
+		m.Handle("GET /assets/", assets)
+		m.Handle("GET /favicon.ico", assets)
+	}
+	m.HandleFunc("GET /api/requests/{id}/audit", func(w http.ResponseWriter, r *http.Request) { v, e := s.Store.Audit(r.PathValue("id")); send(w, v, e) })
+	m.HandleFunc("GET /api/deliveries", func(w http.ResponseWriter, r *http.Request) { v, e := s.Store.Deliveries(); send(w, v, e) })
 	m.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) { send(w, map[string]bool{"ok": true}, nil) })
 	m.HandleFunc("POST /api/requests", s.create)
 	m.HandleFunc("GET /api/requests", func(w http.ResponseWriter, r *http.Request) { v, e := s.Store.List(); send(w, v, e) })
@@ -80,6 +91,8 @@ func (s *Server) Start(ctx context.Context) (http.Handler, error) {
 	m.HandleFunc("POST /api/requests/{id}/cancel", s.respond)
 	m.HandleFunc("GET /api/channels", s.config)
 	m.HandleFunc("PUT /api/channels/{name}", s.config)
+	m.HandleFunc("PATCH /api/channels/{name}", s.config)
+	m.HandleFunc("POST /api/channels/{name}/test", s.config)
 	m.HandleFunc("POST /api/channels/{name}/inbound", s.respond)
 	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, _ := net.SplitHostPort(r.Host)
@@ -87,6 +100,9 @@ func (s *Server) Start(ctx context.Context) (http.Handler, error) {
 			send(w, nil, core.Forbidden)
 			return
 		}
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Server-Time", time.Now().UTC().Format(time.RFC3339Nano))
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		r.Body = http.MaxBytesReader(w, r.Body, 12<<20)
@@ -206,6 +222,7 @@ func (s *Server) respond(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.ID = r.PathValue("id")
+		a.ExpectedUpdate = r.Header.Get("If-Match")
 	}
 	v, e := s.Store.Apply(a, via)
 	send(w, v, e)
@@ -255,12 +272,19 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if flush() != nil {
 		return
 	}
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
 	for {
 		n, event, body, e := s.Store.Next(seq)
 		if errors.Is(e, sql.ErrNoRows) {
 			select {
 			case <-r.Context().Done():
 				return
+			case <-heartbeat.C:
+				fmt.Fprint(w, ": keepalive\n\n")
+				if flush() != nil {
+					return
+				}
 			case <-time.After(100 * time.Millisecond):
 			}
 			continue
@@ -298,53 +322,4 @@ func (s *Server) startInbound(name string, c core.Config) error {
 		delete(s.cancel, name)
 	}
 	return nil
-}
-
-func (s *Server) config(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if r.Method == "PUT" {
-		var c core.Config
-		n := r.PathValue("name")
-		if parse(r.Body, &c) != nil || !validName.MatchString(n) {
-			send(w, nil, core.Invalid)
-			return
-		}
-		if c.Type == "" {
-			c.Type = n
-		}
-		a := s.Registry[c.Type]
-		// A process-managed route cannot be aliased or replaced by a PUT.
-		type managed interface{ Managed() bool }
-		for _, adapter := range []core.ChannelAdapter{a, s.Registry[n]} {
-			if m, ok := adapter.(managed); ok && m.Managed() {
-				send(w, nil, core.Forbidden)
-				return
-			}
-		}
-		if (n == "local") != (c.Type == "local") || a == nil || a.ValidateConfig(c) != nil {
-			send(w, nil, core.Invalid)
-			return
-		}
-		if e := s.Store.Configure(n, c); e != nil {
-			send(w, nil, e)
-			return
-		}
-		if e := s.startInbound(n, c); e != nil {
-			send(w, nil, e)
-			return
-		}
-	}
-	all, e := s.Store.Channels()
-	for n, c := range all {
-		c.Secret = ""
-		c.URL = ""
-		c.Fields = nil
-		all[n] = c
-	}
-	types := map[string]any{}
-	for n, a := range s.Registry {
-		types[n] = map[string]any{"capabilities": a.Capabilities(), "schema": a.ConfigSchema()}
-	}
-	send(w, map[string]any{"instances": all, "types": types}, e)
 }

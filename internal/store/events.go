@@ -48,9 +48,77 @@ ORDER BY seq LIMIT 1`, time.Now().UnixMilli(), encode(active)).Scan(&d.Sequence,
 
 func (s *Store) Ack(d core.Delivery, ok bool) error {
 	if ok {
-		_, e := s.db.Exec("DELETE FROM outbox WHERE seq=? AND name=?", d.Sequence, d.Channel)
-		return e
+		tx, e := s.db.Begin()
+		if e != nil {
+			return e
+		}
+		defer tx.Rollback()
+		if _, e = tx.Exec("INSERT INTO deliveries SELECT seq,name,owner,? FROM outbox WHERE seq=? AND name=?", time.Now().UTC().Format(time.RFC3339Nano), d.Sequence, d.Channel); e != nil {
+			return e
+		}
+		if _, e = tx.Exec("DELETE FROM outbox WHERE seq=? AND name=?", d.Sequence, d.Channel); e != nil {
+			return e
+		}
+		return tx.Commit()
 	}
 	_, e := s.db.Exec("UPDATE outbox SET attempts=attempts+1,retry=?+min(60000,1000*(1<<min(attempts,6))) WHERE seq=? AND name=?", time.Now().UnixMilli(), d.Sequence, d.Channel)
+	return e
+}
+
+// Deliveries counts acknowledged requests and reminders, never queued routes or receipts.
+func (s *Store) Deliveries() (map[string][]string, error) {
+	rows, e := s.db.Query(`SELECT DISTINCT owner,name FROM deliveries JOIN changes USING(seq) WHERE event IN ('request','reminder') ORDER BY owner,name`)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	result := map[string][]string{}
+	for rows.Next() {
+		var id, name string
+		if e = rows.Scan(&id, &name); e != nil {
+			return nil, e
+		}
+		result[id] = append(result[id], name)
+	}
+	return result, rows.Err()
+}
+
+type AuditEntry struct {
+	Event   string `json:"event"`
+	At      string `json:"at"`
+	Channel string `json:"channel,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Expires string `json:"expires_at,omitempty"`
+}
+
+func (s *Store) Audit(id string) ([]AuditEntry, error) {
+	r, e := s.Get(id)
+	if e != nil {
+		return nil, e
+	}
+	rows, e := s.db.Query(`
+ SELECT event,body->>'updated_at',coalesce(body->>'answered_via',''),body->>'status',body->>'expires_at'
+ FROM changes WHERE json_extract(body,'$.id')=?
+ UNION ALL
+ SELECT 'delivered_'||event,at,name,'','' FROM deliveries JOIN changes USING(seq) WHERE owner=?
+ ORDER BY 2`, r.ID, r.ID)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	var entries []AuditEntry
+	for rows.Next() {
+		var item AuditEntry
+		if e = rows.Scan(&item.Event, &item.At, &item.Channel, &item.Status, &item.Expires); e != nil {
+			return nil, e
+		}
+		entries = append(entries, item)
+	}
+	return entries, rows.Err()
+}
+
+// Skip retires obsolete intents without manufacturing a successful delivery.
+func (s *Store) Skip(d core.Delivery) error {
+	_, e := s.db.Exec("DELETE FROM outbox WHERE seq=? AND name=?", d.Sequence, d.Channel)
 	return e
 }

@@ -53,7 +53,7 @@ func (c client) submit(ctx context.Context, q core.Create, async bool) (r core.H
 	return
 }
 
-func serve(addr, path, root, public string) error {
+func serve(addr, path, root, public, web string) error {
 	host, _, e := net.SplitHostPort(addr)
 	if e != nil || !net.ParseIP(host).IsLoopback() {
 		return errors.New("use a loopback IP and port")
@@ -75,6 +75,16 @@ func serve(addr, path, root, public string) error {
 	app := api.Server{Store: s, Registry: core.Registry(channels.Local{}, channels.Webhook{})}
 	if e = configureBB(s, app.Registry, path, public); e != nil {
 		return e
+	}
+	if web != "" {
+		app.Web, e = os.OpenRoot(web)
+		if e != nil {
+			return e
+		}
+		defer app.Web.Close()
+		if f, err := app.Web.Stat("index.html"); err != nil || !f.Mode().IsRegular() {
+			return errors.New("web directory requires index.html")
+		}
 	}
 	if root != "" {
 		app.Root, e = os.OpenRoot(root)
@@ -116,6 +126,7 @@ func run(args []string) (int, error) {
 	listen := f.String("listen", "127.0.0.1:8787", "loopback IP:port")
 	public := f.String("public-url", "", "HTTPS base for recipient-authorized request cards")
 	db := f.String("db", "", "SQLite file")
+	web := f.String("web-dir", os.Getenv("HUMAN_WEB_DIR"), "Vite build directory")
 	root := f.String("attachment-root", "", "allow path registration under this directory")
 	output := f.String("output", "json", "output format")
 	async := f.Bool("async", false, "return after creation")
@@ -128,6 +139,8 @@ func run(args []string) (int, error) {
 	multi := f.Bool("multi", false, "multiple choices")
 	f.IntVar(&q.Constraints.Min, "min", 0, "minimum choices")
 	f.IntVar(&q.Constraints.Max, "max", 0, "maximum choices")
+	f.BoolVar(&q.Constraints.Ordered, "sort", false, "rank selections (all by default)")
+	f.BoolVar(&q.Constraints.RequireAnnotate, "require-annotate", false, "require a review annotation")
 	f.BoolVar(&q.Constraints.AllowAnnotate, "annotate", false, "allow rectangles")
 	f.BoolVar(&q.Danger, "danger", false, "dangerous operation")
 	f.BoolVar(&q.Multiline, "multiline", false, "multiline text")
@@ -169,7 +182,7 @@ func run(args []string) (int, error) {
 			}
 			*listen = u.Host
 		}
-		return 0, serve(*listen, *db, *root, *public)
+		return 0, serve(*listen, *db, *root, *public, *web)
 	case "mcp":
 		return 0, mcpServe(ctx, c)
 	case "list":
@@ -204,6 +217,7 @@ func run(args []string) (int, error) {
 	}
 	if *diff != "" {
 		*paths = append(*paths, *diff)
+		q.DiffIndex = len(*paths)
 	}
 	remaining := core.MaxBytes
 	for _, path := range *paths {

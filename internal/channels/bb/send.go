@@ -160,7 +160,7 @@ func (a *Adapter) SendRequest(ctx context.Context, cfg core.Config, d core.Deliv
 			return e
 		}
 		if !current.Active() || !current.Updated.Equal(r.Updated) {
-			return nil
+			return core.Skipped
 		}
 		if e = c.send(ctx, "welcome", "", "只有一条待办时，直接发消息也会作为答复。多条待办请引用原消息。", "", nil); e != nil {
 			return e

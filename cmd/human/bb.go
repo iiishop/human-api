@@ -46,7 +46,11 @@ func configureBB(s *store.Store, reg core.ChannelRegistry, path, public string) 
 		return e
 	}
 	reg[a.Name()] = a
-	return s.Configure(a.Name(), a.Config())
+	cfg := a.Config()
+	if old := all[a.Name()]; old.Fields["scope"] == cfg.Fields["scope"] {
+		cfg.Enabled = old.Enabled
+	}
+	return s.Configure(a.Name(), cfg)
 }
 
 func testBB(ctx context.Context, path string) error {
