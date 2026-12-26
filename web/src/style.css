@@ -385,7 +385,7 @@ article {
   z-index: 1;
 }
 .thumb span,
-.thumb svg,
+.thumb button > svg,
 .thumb b,
 .frame > b {
   padding: 4px 10px;
@@ -393,12 +393,15 @@ article {
   background: #102032de;
   color: white;
 }
-.thumb svg {
+.thumb button > svg {
   width: 32px;
   height: 32px;
   padding: 6px;
 }
 .thumb b {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   position: absolute;
   bottom: 8px;
   right: 8px;
@@ -529,11 +532,6 @@ aside {
     gap: 12px;
   }
 }
-@container (max-width:319px) {
-  .gallery {
-    grid-template-columns: 1fr;
-  }
-}
 @media (max-width: 65rem) {
   nav {
     order: 3;
@@ -618,4 +616,64 @@ aside {
 .notices button {
   padding: 0;
   width: 44px;
+}
+.thumb:has(:focus-visible) {
+  outline: 3px solid #045d9e;
+  outline-offset: 3px;
+}
+
+.tool i {
+  font-style: normal;
+  flex: none;
+}
+.tool[aria-pressed="true"] {
+  background: #b4e1f7;
+}
+html[data-keyboard] * {
+  animation: none !important;
+  transition: none !important;
+}
+@container (min-width:960px) and (width < calc(36rem + 48px)) {
+  .gallery {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@container (min-width:720px) and (width < calc(27rem + 32px)) {
+  .gallery {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (width < calc(18rem + 12px)) or (max-width:319px) {
+  .gallery {
+    grid-template-columns: 1fr;
+  }
+  .thumb {
+    --caption: calc(1.5rem + 24px);
+    padding-top: var(--caption);
+    aspect-ratio: auto;
+  }
+  .thumb::before {
+    content: "";
+    width: 100%;
+    aspect-ratio: 4/3;
+    grid-area: 1 / 1;
+  }
+  .thumb > :first-child {
+    grid-area: 1 / 1;
+  }
+  .thumb img {
+    top: var(--caption);
+    height: calc(100% - var(--caption));
+  }
+  .thumb b {
+    top: 8px;
+    bottom: auto;
+    right: 54px;
+  }
+}
+@media (max-width: 62.99rem) {
+  .channels.editing > div,
+  .channels:not(.editing) > article {
+    display: none;
+  }
 }

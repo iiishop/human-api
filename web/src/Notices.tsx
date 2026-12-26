@@ -1,5 +1,6 @@
+import { immediate } from "./motion";
 import { useEffect, useState } from "react";
-import { motion, useReducedMotion } from "motion/react";
+import { motion } from "motion/react";
 export function notify(text: string) {
   window.dispatchEvent(new CustomEvent("human-notice", { detail: text }));
 }
@@ -27,7 +28,7 @@ export function Notices() {
 }
 function Notice({ text, remove }: { text: string; remove: () => void }) {
   const [paused, pause] = useState(false);
-  const reduced = useReducedMotion();
+  const reduced = immediate();
   useEffect(() => {
     if (!paused) {
       const timer = setTimeout(remove, 3200);

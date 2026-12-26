@@ -1,7 +1,8 @@
+import { useInstantMotion } from "./motion";
 import { Notices } from "./Notices";
 import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { MotionConfig, useReducedMotion, motion } from "motion/react";
+import { MotionConfig, motion } from "motion/react";
 import { Hand, Inbox, History, Radio } from "lucide-react";
 import {
   active,
@@ -29,7 +30,7 @@ function App() {
   const sending = useRef(new Set<string>());
   const [id, pick] = useState(single),
     [drafts, save] = useState<Record<string, Draft>>({});
-  const { rows, now, delivery, sync, last, retry, refresh } = useFeed(
+  const { rows, online, now, delivery, sync, last, retry, refresh } = useFeed(
     single,
     id,
   );
@@ -38,8 +39,8 @@ function App() {
   const [desktop, resize] = useState(wide.matches);
   const initial = useRef(true),
     anchor = useRef(0);
-  const reduced = useReducedMotion();
-  const online = sync === "实时同步";
+  const reduced = useInstantMotion();
+
   const pending = rows.filter(active);
   const items = historyPage ? rows.filter((r) => !active(r)) : pending;
   const groups: Record<string, (r: Item) => string[]> = {
@@ -143,6 +144,7 @@ function App() {
   );
   const details = current ? (
     <Card
+      instant={reduced}
       sharedTitle={!desktop && !single && !reduced}
       sending={sending.current}
       key={id}

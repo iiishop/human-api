@@ -18,6 +18,7 @@ import {
 import { Gallery } from "./Gallery";
 import { Audit, Files, Diff } from "./Details";
 type Props = {
+  instant: boolean;
   sharedTitle: boolean;
   sending: Set<string>;
   r: Item;
@@ -36,7 +37,17 @@ function Ranking({ d, r, update }: Pick<Props, "d" | "r" | "update">) {
     const selected = d.selected.slice();
     const [id] = selected.splice(from, 1);
     selected.splice(to, 0, id);
+    const row = document.activeElement?.closest(".rank");
+    const control = document.activeElement;
     update({ selected });
+    requestAnimationFrame(() => {
+      if (row?.isConnected && control instanceof HTMLElement) {
+        const target = control.matches(":disabled")
+          ? row.querySelector<HTMLElement>("button:not([draggable]):enabled")
+          : control;
+        target?.focus();
+      }
+    });
     say(
       "编号 " +
         id +
@@ -120,6 +131,7 @@ function respond(r: Item, body: object, progress: (n: number) => void) {
   });
 }
 export function Card({
+  instant,
   sharedTitle,
   sending,
   r,
@@ -153,15 +165,17 @@ export function Card({
   const done = !active(r),
     can = r.channels.includes("local") && !done;
   const wasActive = useRef(active(r));
-  const [lostDraft, lost] = useState(false);
+  const [hadDraft, rememberDraft] = useState(false);
+  const [outcome, record] = useState<
+    "idle" | "sending" | "accepted" | "unknown"
+  >("idle");
   useEffect(() => {
     if (
       done &&
       wasActive.current &&
-      r.answered_via !== "local" &&
       (d.text || d.selected.length || d.files.length || d.boxes.length)
     )
-      lost(true);
+      rememberDraft(true);
   }, [done]);
   const time = Date.parse(r.expires_at) - now;
   const { min, max, ordered, require_annotate } = r.selection_constraints;
@@ -188,6 +202,7 @@ export function Card({
   async function send(action: string) {
     if (disabled || !can || sending.has(r.id)) return;
     sending.add(r.id);
+    record("sending");
     lock(true);
     warn("");
     setProgress(0);
@@ -205,6 +220,13 @@ export function Card({
                   attachments: await Promise.all(d.files.map(encode)),
                 };
       const status = await respond(r, body, setProgress);
+      record(
+        status === 200 && action !== "snooze"
+          ? "accepted"
+          : status === 0 || status >= 500
+            ? "unknown"
+            : "idle",
+      );
       setPanel("");
       if (status === 200)
         notify(r.short_id + (action === "snooze" ? " 已延迟" : " 已提交"));
@@ -218,6 +240,7 @@ export function Card({
         );
       refresh();
     } catch {
+      record("idle");
       warn("读取失败，请重新选择文件");
     } finally {
       sending.delete(r.id);
@@ -227,7 +250,7 @@ export function Card({
   function addFiles(list: FileList | null) {
     if (list?.length) update({ files: [...d.files, ...list] });
   }
-  const showWarning = warning.includes("已选满") ? warning : "";
+
   const answer = {
     ...d,
     selected: r.response_json?.selected || [],
@@ -282,7 +305,10 @@ export function Card({
               ? "已批准"
               : statuses[r.status]}
           </h2>
-          {lostDraft && <p>本页草稿未提交</p>}
+          {hadDraft && outcome === "idle" && <p>本页草稿未提交</p>}
+          {hadDraft && outcome === "unknown" && (
+            <p>未确认本页提交，请核对以下结果</p>
+          )}
           <p>
             {stamp(r.updated_at)} · 答复人 {r.answered_by || "未记录"}
           </p>
@@ -314,7 +340,7 @@ export function Card({
         {review ? (
           <Gallery
             key={String(can)}
-            {...{ r, update, toggle, warning: showWarning }}
+            {...{ r, update, toggle, instant }}
             d={can ? d : answer}
             readonly={!can}
           />
@@ -455,7 +481,7 @@ export function Card({
               ) : (
                 <motion.div
                   className="stack inset"
-                  initial={{ opacity: 0, scale: 0.98 }}
+                  initial={instant ? false : { opacity: 0, scale: 0.98 }}
                   animate={{ opacity: 1, scale: 1 }}
                   transition={{ type: "spring", stiffness: 400, damping: 32 }}
                 >
@@ -521,7 +547,7 @@ export function Card({
           )}
         </footer>
       )}
-      {done && <Audit r={r} />}
+      {done && <Audit r={r} refresh={refresh} />}
     </article>
   );
 }

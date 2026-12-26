@@ -14,6 +14,7 @@ let service: ChildProcess,
   n = 0;
 const self = "10000001",
   peer = "10000002";
+let delayed: { release?: () => void } = {};
 const mock = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk);
@@ -65,6 +66,10 @@ const mock = createServer(async (req, res) => {
             ]
           : [],
       });
+    case "/delayed":
+      if (JSON.parse(raw.toString()).event === "request")
+        await new Promise<void>((resolve) => (delayed.release = resolve));
+      return send({ ok: true });
     case "/hook":
       return send({ ok: true });
     default:
@@ -494,4 +499,293 @@ test("resolution closes open annotation editor and moves focus to the result", a
   await human("respond", r.id, "--select", "1,2");
   await expect(page.locator("dialog")).toHaveCount(0, { timeout: 1800 });
   await expect(page.locator(".result h2")).toBeFocused();
+});
+
+test("six tabs share capacity, recover and resolve the same and distinct cards", async ({
+  context,
+}) => {
+  const pages = await Promise.all(
+    Array.from({ length: 6 }, () => context.newPage()),
+  );
+  for (const same of [true, false]) {
+    const ids: string[] = [];
+    for (const p of pages) {
+      const id =
+        same && ids.length
+          ? ids[0]
+          : (
+              await human(
+                "confirm",
+                "Proceed locally",
+                "--async",
+                "--channel",
+                "local",
+              )
+            ).id;
+      ids.push(id);
+      await p.goto(url + "/r/" + id, { timeout: 4000 });
+      await expect(button(p, "批准")).toBeEnabled({ timeout: 3500 });
+      await expect(p.locator(".sync")).toContainText("实时同步");
+    }
+    await context.setOffline(true);
+    await expect(button(pages[0], "批准")).toBeDisabled();
+    await context.setOffline(false);
+    for (const p of pages)
+      await expect(button(p, "批准")).toBeEnabled({ timeout: 7000 });
+    for (const p of same ? pages.slice(0, 1) : pages)
+      await button(p, "批准").click();
+    for (const [i, p] of pages.entries()) {
+      await expect(p.locator(".result")).toContainText("已批准");
+      expect((await human("status", ids[i])).status).toBe("answered");
+    }
+  }
+});
+
+for (const order of ["only SSE", "SSE before 409", "409 before SSE"]) {
+  test("local draft " + order, async ({ page, context }) => {
+    const r = await human("ask", "Name?", "--async", "--channel", "local");
+    const other = await context.newPage();
+    for (const [p, text] of [
+      [page, "A"],
+      [other, "B"],
+    ] as const) {
+      await p.goto(url + "/r/" + r.id);
+      await p.getByLabel("你的答复").fill(text);
+    }
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let held = false;
+    if (order !== "only SSE") {
+      await page.route("**/respond", async (route) => {
+        held = true;
+        await gate;
+        await route.continue();
+      });
+      await button(page, "提交答复").click();
+      await expect.poll(() => held).toBe(true);
+    }
+    // Hold the SSE-triggered read until the stale POST response is observed.
+    const conflict = held
+      ? page.waitForResponse((res) => res.url().endsWith("/respond"))
+      : undefined;
+    if (order === "409 before SSE") {
+      await page.route("**/api/requests/" + r.id, async (route) => {
+        await conflict;
+        await route.continue();
+      });
+    }
+    if (order === "only SSE") {
+      // The winner also sees its own terminal event before receiving its HTTP receipt.
+      await other.route("**/respond", async (route) => {
+        const response = await route.fetch();
+        await gate;
+        await route.fulfill({ response });
+      });
+    }
+    await button(other, "提交答复").click();
+    await expect(other.locator(".result")).toContainText("B");
+    await expect(other.getByText("本页草稿未提交")).toHaveCount(0);
+    if (order !== "409 before SSE")
+      await expect(page.locator(".result")).toContainText("B");
+    release();
+    if (conflict) expect((await conflict).status()).toBe(409);
+    await expect(other.getByText("本页草稿未提交")).toHaveCount(0);
+    await expect(page.locator(".result")).toContainText("B");
+    await expect(page.getByText("本页草稿未提交")).toBeVisible({
+      timeout: 1500,
+    });
+  });
+}
+
+test("audit refresh includes late delivery in open channel filter", async ({
+  page,
+  request,
+}) => {
+  delayed = {};
+  expect(
+    (
+      await request.put(url + "/api/channels/team", {
+        data: { type: "webhook", enabled: true, url: bb + "/delayed" },
+      })
+    ).ok(),
+  ).toBe(true);
+  const r = await human("ask", "Delayed", "--async", "--channel", "local,team");
+  await expect.poll(() => !!delayed.release).toBe(true);
+  await human("respond", r.id, "--text", "local first");
+  await page.goto(url + "/history");
+  await page.getByText("投递通道").click();
+  await expect(page.getByLabel("local", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("team")).toHaveCount(0);
+  delayed.release!();
+  await expect
+    .poll(
+      async () =>
+        (await (await request.get(url + "/api/deliveries")).json())[r.id],
+    )
+    .toContain("team");
+  await button(page, "刷新记录").click();
+  await expect(page.getByText(/已投递 team/).first()).toBeVisible();
+  await expect(page.getByLabel("team")).toBeVisible({ timeout: 1500 });
+});
+
+test("rank keyboard focus follows the moved option at both ends", async ({
+  page,
+}) => {
+  const r = await human(
+    "choose",
+    "Rank",
+    "--options",
+    "A,B,C",
+    "--sort",
+    "--async",
+  );
+  await page.goto(url + "/r/" + r.id);
+  await expect(page.getByRole("checkbox")).toHaveCount(3);
+  for (const box of await page.getByRole("checkbox").all()) await box.check();
+  const row = page
+    .locator(".rank")
+    .filter({ has: page.getByLabel("编号 2 位置") });
+  await row.getByText("上移").press("Enter");
+  await expect(row.locator(":focus:enabled")).toHaveCount(1, { timeout: 600 });
+  await row.getByText("下移").press("Enter");
+  await row.getByText("下移").press("Enter");
+  await expect(row.locator(":focus:enabled")).toHaveCount(1);
+});
+async function openGallery(page: Page) {
+  const r = await human(
+    "review",
+    ...(await photos(page)),
+    "--select",
+    "2",
+    "--annotate",
+    "--async",
+  );
+  await page.goto(url + "/r/" + r.id);
+  await expect(page.locator(".tile")).toHaveCount(3);
+}
+test("gallery keyboard focus ring and instant interactions", async ({
+  page,
+}) => {
+  await openGallery(page);
+  await page.keyboard.press("Tab");
+  const first = button(page, "放大图 1");
+  await expect(first).toBeFocused();
+  const ring = () =>
+    first.evaluate((b) => {
+      const parent = getComputedStyle(b.parentElement!);
+      return (
+        parseFloat(parent.outlineWidth) >= 3 ||
+        (parent.overflow === "visible" &&
+          parseFloat(getComputedStyle(b).outlineWidth) >= 3)
+      );
+    });
+  expect.soft(await ring()).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect(page.locator("dialog")).toBeVisible();
+  expect
+    .soft(
+      await page.locator("dialog").evaluate((d) => d.getAnimations().length),
+    )
+    .toBe(0);
+  await page.keyboard.press("Escape");
+  await expect(first).toBeFocused();
+  expect.soft(await ring()).toBe(true);
+  await button(page, "选图 1").press("Space");
+  expect(
+    await page
+      .locator(".digit")
+      .evaluate((d) => getComputedStyle(d).animationName),
+  ).toBe("none");
+});
+test("gallery motion stops on preference change and toolbar stays put", async ({
+  page,
+}) => {
+  await openGallery(page);
+  await button(page, "选图 1").click();
+  await button(page, "放大图 1").click();
+  const dialog = page.locator("dialog");
+  const running = () =>
+    dialog.evaluate(
+      (d) => d.getAnimations().filter((a) => a.playState === "running").length,
+    );
+  expect(await running()).toBe(1);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.waitForFunction(
+    () => matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      ),
+  );
+  expect.soft(await running()).toBe(0);
+  await dialog.evaluate((d) =>
+    Promise.all(d.getAnimations().map((a) => a.finished)),
+  );
+  const tools = page.locator(".tool");
+  const positions = () =>
+    tools.evaluateAll((nodes) =>
+      nodes.map((n) => [
+        n.getBoundingClientRect().x,
+        n.getBoundingClientRect().y,
+        n.clientWidth,
+      ]),
+    );
+  const before = await positions();
+  await button(page, "圈选").click();
+  expect(await positions()).toEqual(before);
+});
+test("gallery adjacent limit warning, clear on navigation and large type", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await openGallery(page);
+  await button(page, "选图 3").click();
+  await button(page, "选图 1").click();
+  await button(page, "选图 2").click();
+  const warning = page.locator(".tile").nth(1).getByRole("alert");
+  await expect.soft(warning).toBeInViewport({ timeout: 600 });
+  await button(page, "放大图 3").click();
+  await expect.soft(page.getByText(/已选满/)).toHaveCount(0, { timeout: 600 });
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => (document.documentElement.style.fontSize = "32px"));
+  await expect(page.locator("html")).toHaveCSS("font-size", "32px");
+  const tile = page.locator(".tile").first();
+  expect((await tile.boundingBox())!.width).toBeGreaterThanOrEqual(288);
+  const badge = (await tile.locator(".thumb b").boundingBox())!;
+  expect(badge.y + badge.height).toBeLessThanOrEqual(
+    (await tile.locator("img").boundingBox())!.y,
+  );
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+});
+test("narrow channel editor focuses and returns to its trigger", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (let i = 0; i < 4; i++)
+    expect(
+      (
+        await request.put(url + "/api/channels/team" + i, {
+          data: { type: "webhook", enabled: false, url: bb + "/hook" },
+        })
+      ).ok(),
+    ).toBe(true);
+  await page.goto(url + "/channels");
+  for (const trigger of [
+    button(page, "＋ 添加通道"),
+    page.locator(".entry").last(),
+  ]) {
+    await trigger.click();
+    await expect(page.locator("article :focus")).toBeInViewport({
+      timeout: 900,
+    });
+    await button(page, "返回通道").click();
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toBeInViewport();
+  }
 });

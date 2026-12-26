@@ -140,7 +140,7 @@ const names: Record<string, string> = {
   delivered_reminder: "提醒已投递",
   delivered_resolution: "回执已投递",
 };
-export function Audit({ r }: { r: Item }) {
+export function Audit({ r, refresh }: { r: Item; refresh: () => void }) {
   const [events, set] = useState<Entry[]>([]),
     [key, retry] = useState(0);
   useEffect(() => {
@@ -161,7 +161,14 @@ export function Audit({ r }: { r: Item }) {
     <section>
       <div className="row">
         <h2>时间线</h2>
-        <button onClick={() => retry(key + 1)}>刷新记录</button>
+        <button
+          onClick={() => {
+            retry(key + 1);
+            refresh();
+          }}
+        >
+          刷新记录
+        </button>
       </div>
       {!events.length && <p>暂无记录</p>}
       {events.map((e, i) => (

@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from "react";
+import { useLayoutEffect, useEffect, useState, useRef } from "react";
 import { api, stamp } from "./model";
 type Adapter = {
   capabilities: string[];
@@ -30,6 +30,28 @@ function testState(c: Instance) {
     : "未测试";
 }
 export function Channels() {
+  const origin = useRef<HTMLButtonElement>(null);
+  const editor = useRef<HTMLElement>(null);
+  const [editing, enter] = useState(false);
+  const scroll = useRef(0);
+  function open(button: HTMLButtonElement) {
+    origin.current = button;
+    scroll.current = window.scrollY;
+    enter(true);
+  }
+  useLayoutEffect(() => {
+    if (!origin.current) return;
+    if (editing) {
+      const field =
+        editor.current?.querySelector<HTMLElement>('input[name="name"]') ??
+        editor.current?.querySelector("h2");
+      field?.focus({ preventScroll: true });
+      editor.current?.scrollIntoView({ block: "start" });
+    } else {
+      window.scrollTo(0, scroll.current);
+      origin.current.focus({ preventScroll: true });
+    }
+  }, [editing]);
   const [data, set] = useState<Catalog>(),
     [name, choose] = useState(""),
     [kind, select] = useState("");
@@ -106,13 +128,14 @@ export function Channels() {
   return (
     <>
       <h1>通道</h1>
-      <div className="split">
+      <div className={"split channels " + (editing ? "editing" : "")}>
         <div className="panel stack">
           {!!types.length && (
             <button
               className="primary"
               disabled={busy}
-              onClick={() => {
+              onClick={(event) => {
+                open(event.currentTarget);
                 choose("");
                 select(types[0]);
                 say("");
@@ -127,7 +150,8 @@ export function Channels() {
               key={id}
               disabled={busy}
               aria-pressed={id === name}
-              onClick={() => {
+              onClick={(event) => {
+                open(event.currentTarget);
                 choose(id);
                 say("");
               }}
@@ -142,7 +166,21 @@ export function Channels() {
             </button>
           ))}
         </div>
-        <article className="panel stack">
+        <article ref={editor} className="panel stack">
+          {editing && (
+            <button
+              className="back"
+              disabled={busy}
+              onClick={() => {
+                choose("");
+                select("");
+                enter(false);
+                say("");
+              }}
+            >
+              返回通道
+            </button>
+          )}
           {notice && <strong role="status">{notice}</strong>}
           {!name && kind && (
             <label>
@@ -247,7 +285,7 @@ function Editor({ adapter, current, name, kind, run, busy }: EditorProps) {
   }
   return (
     <fieldset disabled={busy} className="stack">
-      <h2>{name || "添加实例"}</h2>
+      <h2 tabIndex={-1}>{name || "添加实例"}</h2>
       {current && (
         <>
           <b>

@@ -1,3 +1,4 @@
+import { subscribe } from "./events";
 import { useEffect, useState, useRef } from "react";
 import { active, api, endpoint, type Item } from "./model";
 
@@ -18,7 +19,8 @@ export function useFeed(single: string, current: string) {
     let disposed = false,
       seq = 0;
     setSync("同步中");
-    const stream = new EventSource("/api/events");
+    let connected = false,
+      polling = false;
     function clear() {
       setRows([]);
       setDelivery({});
@@ -46,7 +48,8 @@ export function useFeed(single: string, current: string) {
         setLast(new Date().toLocaleTimeString());
         setOffset(delta || 0);
         tick(Date.now());
-        if (stream.readyState === 1 && navigator.onLine) setSync("实时同步");
+        if (connected && navigator.onLine)
+          setSync(polling ? "定时同步" : "实时同步");
         if (!single)
           api<Record<string, string[]>>("/api/deliveries")
             .then((d) => {
@@ -67,17 +70,26 @@ export function useFeed(single: string, current: string) {
       seq++;
       setSync("连接中断，正在重连");
     };
-    stream.onerror = lost;
-    stream.onopen = load;
-    for (const event of ["request", "reminder", "resolution"])
-      stream.addEventListener(event, (e) => {
-        if (
-          !single ||
-          JSON.parse((e as MessageEvent).data).id === single ||
-          single.toLowerCase().startsWith("h-")
-        )
-          load();
-      });
+    const disconnect = subscribe((state, id) => {
+      if (disposed) return;
+      if (state === "lost") {
+        connected = false;
+        lost();
+        return;
+      }
+      if (state === "open" || state === "poll") {
+        polling = state === "poll";
+        connected = true;
+        load();
+        return;
+      }
+      if (!single || single === id || single.toLowerCase().startsWith("h-"))
+        load();
+    });
+    function restore(event: PageTransitionEvent) {
+      if (event.persisted) retry((v) => v + 1);
+    }
+    window.addEventListener("pageshow", restore);
     function resume() {
       if (!document.hidden) {
         setSync("同步中");
@@ -89,7 +101,8 @@ export function useFeed(single: string, current: string) {
     window.addEventListener("online", resume);
     return () => {
       disposed = true;
-      stream.close();
+      disconnect();
+      window.removeEventListener("pageshow", restore);
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("offline", lost);
       window.removeEventListener("online", resume);
@@ -98,14 +111,16 @@ export function useFeed(single: string, current: string) {
   const expired = rows.some(
     (r) => active(r) && Date.parse(r.expires_at) <= now + offset,
   );
+  const online = sync === "实时同步" || sync === "定时同步";
   useEffect(() => {
-    if (expired && sync === "实时同步") {
+    if (expired && online) {
       const timer = setTimeout(() => refresh.current(), 500);
       return () => clearTimeout(timer);
     }
-  }, [expired, Math.floor(now / 2000), sync]);
+  }, [expired, Math.floor(now / 2000), online]);
   return {
     rows,
+    online,
     sync,
     last,
     delivery,

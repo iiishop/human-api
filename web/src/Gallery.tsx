@@ -5,7 +5,7 @@ import {
   useLayoutEffect,
   type PointerEvent,
 } from "react";
-import { motion, useReducedMotion } from "motion/react";
+import { motion } from "motion/react";
 import { attachment, type Item, type Box, type Draft } from "./model";
 import { ZoomIn, Check } from "lucide-react";
 type Props = {
@@ -14,7 +14,7 @@ type Props = {
   update: (v: Partial<Draft>) => void;
   toggle: (i: number) => void;
   readonly: boolean;
-  warning: string;
+  instant: boolean;
 };
 const clamp = (v: number, max = 1) => Math.max(0, Math.min(max, v));
 const round = (v: number) => Math.round(v * 1e6) / 1e6;
@@ -89,6 +89,26 @@ export function Gallery(props: Props) {
   const { r, d, readonly, toggle } = props;
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(0);
+  const [blocked, block] = useState(0);
+  const max = r.selection_constraints.max;
+  const warning = blocked
+    ? "已选满 " + max + " 张，先取消一张再选图 " + blocked
+    : "";
+  function choose(i: number) {
+    if (max > 1 && d.selected.length >= max && !d.selected.includes(i)) {
+      block(i);
+      return;
+    }
+    block(0);
+    toggle(i);
+  }
+  useLayoutEffect(() => {
+    if (blocked && !open)
+      document
+        .getElementById("limit-" + blocked)
+        ?.scrollIntoView({ block: "nearest" });
+  }, [blocked, open]);
+
   return (
     <>
       <div className="gallery">
@@ -103,6 +123,7 @@ export function Gallery(props: Props) {
                 <button
                   aria-label={"放大图 " + i}
                   onClick={(e) => {
+                    block(0);
                     trigger.current = e.currentTarget;
                     setOpen(i);
                   }}
@@ -117,10 +138,19 @@ export function Gallery(props: Props) {
                 </button>
               </div>
               {!readonly && (
-                <button aria-pressed={pos >= 0} onClick={() => toggle(i)}>
+                <button
+                  aria-describedby={blocked === i ? "limit-" + i : undefined}
+                  aria-pressed={pos >= 0}
+                  onClick={() => choose(i)}
+                >
                   {pos >= 0 ? "✓ 已选图 " : "选图 "}
                   {i}
                 </button>
+              )}
+              {blocked === i && !open && (
+                <strong id={"limit-" + i} role="alert">
+                  {warning}
+                </strong>
               )}
               {!!count && (
                 <small>
@@ -135,8 +165,12 @@ export function Gallery(props: Props) {
         <Studio
           {...props}
           start={open}
+          toggle={choose}
+          warning={warning}
+          clear={() => block(0)}
           trigger={trigger.current}
           close={() => {
+            block(0);
             setOpen(0);
             requestAnimationFrame(() =>
               trigger.current?.focus({ preventScroll: true }),
@@ -159,7 +193,11 @@ function Studio({
   trigger,
   close,
   warning,
+  clear,
+  instant,
 }: Props & {
+  warning: string;
+  clear: () => void;
   trigger: HTMLButtonElement | null;
   start: number;
   close: () => void;
@@ -174,7 +212,7 @@ function Studio({
     [focus, highlight] = useState(-1);
   const [past, undo] = useState<Box[][]>([]),
     [future, redo] = useState<Box[][]>([]);
-  const reduced = useReducedMotion();
+
   const selected = d.selected.includes(index),
     annotate = r.selection_constraints.allow_annotate && !readonly;
   const boxes = d.boxes.filter((b) => b.index === index);
@@ -183,7 +221,7 @@ function Studio({
   useLayoutEffect(() => {
     const node = modal.current!;
     node.showModal();
-    if (trigger && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (trigger && !instant) {
       const from = trigger.getBoundingClientRect(),
         to = node.getBoundingClientRect();
       const x = from.x + from.width / 2 - to.x - to.width / 2,
@@ -214,6 +252,7 @@ function Studio({
     };
   }, []);
   function go(i: number) {
+    clear();
     show(i);
     tool("浏览");
     highlight(-1);
@@ -296,13 +335,18 @@ function Studio({
               aria-pressed={mode === m}
               onClick={() => tool(m)}
             >
-              {mode === m && !reduced && (
+              {mode === m && !instant && (
                 <motion.span
                   layoutId="tool"
                   transition={{ type: "spring", stiffness: 400, damping: 32 }}
                 />
               )}
-              {mode === m ? "✓ " : ""}
+              <i
+                aria-hidden="true"
+                style={{ visibility: mode === m ? "visible" : "hidden" }}
+              >
+                ✓
+              </i>
               {m}
             </button>
           ))}
