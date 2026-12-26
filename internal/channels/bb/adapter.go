@@ -56,7 +56,7 @@ func (a *Adapter) Config() core.Config {
 }
 
 func (a *Adapter) ValidateConfig(c core.Config) error {
-	if c.Type != a.Name() || c.Secret != "" || c.URL != "" || len(c.Fields) != 1 || c.Fields["scope"] != a.c.scope || !c.Receipts {
+	if c.Type != a.Name() || c.SecretEnv != "" || c.Secret != "" || c.URL != "" || len(c.Fields) != 1 || c.Fields["scope"] != a.c.scope || !c.Receipts {
 		return core.Invalid
 	}
 	return nil
@@ -80,7 +80,7 @@ func (a *Adapter) with(ctx context.Context, c core.Config, fn func(*client) erro
 
 func (a *Adapter) Test(ctx context.Context) error {
 	return a.with(ctx, a.Config(), func(c *client) error {
-		return c.send(ctx, uuid.NewString(), "", "✅ human-api 测试消息 · BB 通道已连接，无需回复。", "", nil)
+		return c.send(ctx, uuid.NewString(), "", "human-api 连接测试，无需回复", "", nil)
 	})
 }
 
@@ -111,4 +111,19 @@ func (a *Adapter) StartInbound(ctx context.Context, cfg core.Config, in core.Inb
 		}
 	}()
 	return nil
+}
+
+func (a *Adapter) TestCard(ctx context.Context, c core.Config, _ string) error {
+	if err := a.ValidateConfig(c); err != nil {
+		return err
+	}
+	return a.Test(ctx)
+}
+
+func (a *Adapter) Target() string {
+	mode := "server"
+	if a.c.local {
+		mode = "local"
+	}
+	return mode + " · " + a.c.account + " → " + a.c.peer + " · " + a.c.conversation
 }

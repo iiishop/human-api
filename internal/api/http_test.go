@@ -156,3 +156,46 @@ func TestCallbackScope(t *testing.T) {
 		t.Fatal(x, e)
 	}
 }
+
+func TestStaleSnooze(t *testing.T) {
+	app, base := fixture(t)
+	q, e := app.Store.Create(core.Create{Kind: "confirm", Title: "test"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, want := range []int{200, 409} {
+		req, _ := http.NewRequest("POST", base+"/requests/"+q.ID+"/respond", strings.NewReader(`{"action":"snooze","duration":"30m"}`))
+		req.Header.Set("If-Match", q.Updated.Format(time.RFC3339Nano))
+		res, e := http.DefaultClient.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatal(res.StatusCode)
+		}
+	}
+}
+
+func TestRequiredReview(t *testing.T) {
+	_, base := fixture(t)
+	res, e := http.Post(base+"/requests", "application/json", strings.NewReader(`{"kind":"review","title":"required","attachments":[{"name":"pic","data":"YQ=="}],"selection_constraints":{"require_annotate":true}}`))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer res.Body.Close()
+	var q core.HumanRequest
+	if json.NewDecoder(res.Body).Decode(&q) != nil || !q.Constraints.AllowAnnotate {
+		t.Fatal(q)
+	}
+	for _, answer := range []string{`{"action":"answer","selected":[1]}`, `{"action":"answer","selected":[1],"annotations":[{"index":1,"x":null,"y":0,"width":1,"height":1,"note":"edge"}]}`} {
+		r, e := http.Post(base+"/requests/"+q.ID+"/respond", "application/json", strings.NewReader(answer))
+		if e != nil {
+			t.Fatal(e)
+		}
+		r.Body.Close()
+		if r.StatusCode != 400 {
+			t.Fatal(r.StatusCode)
+		}
+	}
+}

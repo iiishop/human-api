@@ -284,7 +284,18 @@ func TestRoundTrip(t *testing.T) {
 					if e != nil {
 						return e
 					}
-					if e = a.SendRequest(ctx, c, d); e != nil {
+					e = a.SendRequest(ctx, c, d)
+					if e == core.Skipped {
+						current, err := s.Get(d.Request.ID)
+						if err != nil || current.Active() && current.Updated.Equal(d.Request.Updated) {
+							t.Fatal("skipped current request", err)
+						}
+						if err = s.Skip(d); err != nil {
+							return err
+						}
+						continue
+					}
+					if e != nil {
 						return e
 					}
 					if e = s.Ack(d, true); e != nil {

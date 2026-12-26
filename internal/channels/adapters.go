@@ -13,6 +13,8 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
+	"regexp"
 	"slices"
 	"time"
 
@@ -27,7 +29,7 @@ func (Local) Name() string                    { return "local" }
 func (Local) Capabilities() []string          { return []string{"events", "respond"} }
 func (Local) ConfigSchema() map[string]string { return map[string]string{"enabled": "boolean"} }
 func (Local) ValidateConfig(c core.Config) error {
-	if c.URL != "" || c.Secret != "" || len(c.Fields) > 0 {
+	if c.URL != "" || c.Secret != "" || c.SecretEnv != "" || len(c.Fields) > 0 {
 		return core.Invalid
 	}
 	return nil
@@ -43,18 +45,26 @@ type Webhook struct{ Local }
 func (Webhook) Name() string           { return "webhook" }
 func (Webhook) Capabilities() []string { return []string{"json", "callback", "hmac-sha256"} }
 func (Webhook) ConfigSchema() map[string]string {
-	return map[string]string{"enabled": "boolean", "url": "url", "secret": "password"}
+	return map[string]string{"enabled": "boolean", "url": "url", "secret_env": "environment"}
 }
 
+var signingRef = regexp.MustCompile(`^HUMAN_WEBHOOK_[A-Z0-9_]{1,96}$`)
+
 func (Webhook) ValidateConfig(c core.Config) error {
+	if c.Secret != "" || len(c.Fields) > 0 || c.SecretEnv != "" && (!signingRef.MatchString(c.SecretEnv) || os.Getenv(c.SecretEnv) == "") {
+		return core.Invalid
+	}
 	u, e := url.Parse(c.URL)
-	if e != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return core.Invalid
 	}
 	return nil
 }
 
 func (Webhook) SendRequest(ctx context.Context, c core.Config, d core.Delivery) error {
+	if err := (Webhook{}).ValidateConfig(c); err != nil {
+		return err
+	}
 	b, e := json.Marshal(d)
 	if e != nil {
 		return e
@@ -64,8 +74,8 @@ func (Webhook) SendRequest(ctx context.Context, c core.Config, d core.Delivery) 
 		return e
 	}
 	r.Header.Set("Content-Type", "application/json")
-	if c.Secret != "" {
-		m := hmac.New(sha256.New, []byte(c.Secret))
+	if c.SecretEnv != "" {
+		m := hmac.New(sha256.New, []byte(os.Getenv(c.SecretEnv)))
 		m.Write(b)
 		r.Header.Set("X-Human-Signature", "sha256="+hex.EncodeToString(m.Sum(nil)))
 	}
@@ -120,10 +130,15 @@ func Dispatch(ctx context.Context, s *store.Store, reg core.ChannelRegistry) {
 				active = append(active, key)
 				go func() {
 					err := send(ctx, reg[c.Type], c, d)
-					if err != nil {
+					if err != nil && !errors.Is(err, core.Skipped) {
 						log.Printf("delivery %d to %s failed, retry scheduled", d.Sequence, d.Channel)
 					}
-					if err := s.Ack(d, err == nil); err != nil {
+					if errors.Is(err, core.Skipped) {
+						err = s.Skip(d)
+					} else {
+						err = s.Ack(d, err == nil)
+					}
+					if err != nil {
 						log.Printf("outbox ack %d to %s failed: %v", d.Sequence, d.Channel, err)
 						select {
 						case <-ctx.Done():
@@ -148,4 +163,8 @@ func Dispatch(ctx context.Context, s *store.Store, reg core.ChannelRegistry) {
 		case <-ticker.C:
 		}
 	}
+}
+
+func (w Webhook) TestCard(ctx context.Context, c core.Config, name string) error {
+	return w.SendRequest(ctx, c, core.Delivery{Event: "test", Channel: name, Request: core.HumanRequest{Create: core.Create{Title: "human-api 连接测试，无需回复"}}})
 }

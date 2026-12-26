@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY,short TEXT COLLATE NOCAS
 CREATE INDEX IF NOT EXISTS due ON requests(deadline);
 CREATE TABLE IF NOT EXISTS files(owner TEXT,id TEXT,data BLOB,PRIMARY KEY(owner,id));
 CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY,event TEXT,body TEXT);
+CREATE INDEX IF NOT EXISTS request_history ON changes(json_extract(body,'$.id'),seq);
+CREATE TABLE IF NOT EXISTS deliveries(seq INTEGER,name TEXT,owner TEXT,at TEXT,PRIMARY KEY(seq,name));
+CREATE INDEX IF NOT EXISTS delivered_owner ON deliveries(owner,name);
 CREATE TABLE IF NOT EXISTS outbox(seq INTEGER,name TEXT,owner TEXT,config TEXT,retry INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,PRIMARY KEY(seq,name));
 CREATE INDEX IF NOT EXISTS delivery_order ON outbox(owner,name,seq);
 `)
@@ -74,6 +77,9 @@ func encode(v any) string {
 }
 
 func (s *Store) Configure(name string, c core.Config) error {
+	if c.Secret != "" || c.Legacy {
+		return core.Invalid
+	}
 	_, e := s.db.Exec("INSERT OR REPLACE INTO channels VALUES(?,?)", name, encode(c))
 	return e
 }
@@ -98,6 +104,13 @@ func readChannels(db queryer) (Routes, error) {
 		}
 		if e = json.Unmarshal([]byte(b), &c); e != nil {
 			return nil, e
+		}
+		// Quarantine pre-environment configurations without destroying the
+		// original record. Explicit replacement or clearing is required.
+		if c.Secret != "" {
+			c.Secret = ""
+			c.Enabled = false
+			c.Legacy = true
 		}
 		out[n] = c
 	}
@@ -142,6 +155,10 @@ func commit(tx *sql.Tx, r core.HumanRequest, routes Routes, event string) error 
 		return e
 	}
 	for n, c := range routes {
+		// Never copy a legacy signing key into a new outbox row.
+		if c.Secret != "" {
+			continue
+		}
 		if event == "resolution" && n == r.Via && !c.Receipts {
 			continue
 		}
@@ -275,6 +292,9 @@ func (s *Store) Apply(a core.Reply, via string) (r core.HumanRequest, err error)
 			return r, core.Conflict
 		}
 		return r, nil
+	}
+	if a.ExpectedUpdate != "" && a.ExpectedUpdate != r.Updated.Format(time.RFC3339Nano) {
+		return r, core.Conflict
 	}
 	if via != "local" {
 		if _, ok := routes[via]; !ok || !hmac.Equal([]byte(a.Token), []byte(s.ChannelToken(r, via))) || a.Action == "cancel" {

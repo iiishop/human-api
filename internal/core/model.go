@@ -1,6 +1,8 @@
 package core
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,7 @@ import (
 )
 
 var (
+	Skipped   = errors.New("obsolete delivery")
 	Invalid   = errors.New("invalid request or response")
 	Conflict  = errors.New("already resolved or idempotency mismatch")
 	Forbidden = errors.New("invalid channel or token")
@@ -23,9 +26,11 @@ type Attachment struct {
 }
 
 type Constraints struct {
-	Min           int  `json:"min,omitempty"`
-	Max           int  `json:"max,omitempty"`
-	AllowAnnotate bool `json:"allow_annotate,omitempty"`
+	Min             int  `json:"min,omitempty"`
+	Max             int  `json:"max,omitempty"`
+	Ordered         bool `json:"ordered,omitempty"`
+	RequireAnnotate bool `json:"require_annotate,omitempty"`
+	AllowAnnotate   bool `json:"allow_annotate,omitempty"`
 }
 
 type Create struct {
@@ -42,6 +47,7 @@ type Create struct {
 	Timeout     string       `json:"timeout,omitempty"`
 	Danger      bool         `json:"danger,omitempty"`
 	Multiline   bool         `json:"multiline,omitempty"`
+	DiffIndex   int          `json:"diff_index,omitempty"`
 	AllowFile   bool         `json:"allow_file,omitempty"`
 }
 
@@ -67,6 +73,24 @@ type Annotation struct {
 	Note   string  `json:"note,omitempty"`
 }
 
+// Zero is a valid edge, but missing or null coordinates are not positions.
+func (b *Annotation) UnmarshalJSON(data []byte) error {
+	type plain Annotation
+	var wire struct {
+		plain
+		X *float64 `json:"x"`
+		Y *float64 `json:"y"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&wire) != nil || wire.X == nil || wire.Y == nil {
+		return Invalid
+	}
+	*b = Annotation(wire.plain)
+	b.X, b.Y = *wire.X, *wire.Y
+	return nil
+}
+
 type Response struct {
 	Note        string       `json:"note,omitempty"`
 	LocalPaths  []string     `json:"local_paths,omitempty"`
@@ -79,7 +103,8 @@ type Response struct {
 }
 
 type Reply struct {
-	Checkpoint *Checkpoint `json:"-"`
+	ExpectedUpdate string      `json:"-"`
+	Checkpoint     *Checkpoint `json:"-"`
 	Response
 	ID    string `json:"id,omitempty"`
 	By    string `json:"answered_by,omitempty"`
@@ -111,6 +136,12 @@ func (c *Create) Prepare() (time.Duration, error) {
 	if strings.TrimSpace(c.Title) == "" || Files(c.Attachments) != nil {
 		return 0, Invalid
 	}
+	if c.DiffIndex < 0 || c.DiffIndex > len(c.Attachments) || c.Kind != "review" && (c.Constraints.AllowAnnotate || c.Constraints.RequireAnnotate) {
+		return 0, Invalid
+	}
+	if c.Constraints.RequireAnnotate {
+		c.Constraints.AllowAnnotate = true
+	}
 	switch c.Kind {
 	case "review":
 		if len(c.Attachments) == 0 {
@@ -138,6 +169,9 @@ func (c *Create) Prepare() (time.Duration, error) {
 	}
 	if len(c.Options) > 0 {
 		s := &c.Constraints
+		if s.Ordered && s.Min == 0 && s.Max == 0 {
+			s.Min = len(c.Options)
+		}
 		if s.Min == 0 {
 			s.Min = 1
 		}
@@ -161,7 +195,7 @@ func (r HumanRequest) Validate(a Response) error {
 	if Files(a.Attachments) != nil {
 		return Invalid
 	}
-	if len(a.Attachments) > 0 && r.Kind == "input" && !r.AllowFile {
+	if len(a.Attachments) > 0 && r.Kind != "ask" && !(r.Kind == "input" && r.AllowFile) {
 		return Invalid
 	}
 	if a.Action != "snooze" && a.Duration != "" {
@@ -194,8 +228,11 @@ func (r HumanRequest) Validate(a Response) error {
 			}
 			seen[i] = true
 		}
+		if s.RequireAnnotate && len(a.Annotations) == 0 {
+			return Invalid
+		}
 		for _, b := range a.Annotations {
-			if !seen[b.Index] || !s.AllowAnnotate || b.X < 0 || b.Y < 0 || b.Width <= 0 || b.Height <= 0 || b.X+b.Width > 1 || b.Y+b.Height > 1 {
+			if strings.TrimSpace(b.Note) == "" || !seen[b.Index] || !s.AllowAnnotate || b.X < 0 || b.Y < 0 || b.Width <= 0 || b.Height <= 0 || b.X+b.Width > 1 || b.Y+b.Height > 1 {
 				return Invalid
 			}
 		}
