@@ -28,25 +28,48 @@ func source(s string) string {
 	return literal(s)
 }
 
+// Correction is sent as an unbound message, so only the original question
+// can be the target of the next reply.
+func Correction(r core.HumanRequest) string {
+	switch r.Kind {
+	case "choose", "review":
+		return "请引用原提问，重发全部编号，如 " + example(r)
+	case "confirm":
+		return "请引用原提问回 " + confirmation
+	default:
+		return "请引用原提问，重发完整内容（" + inputHint(r) + "）。"
+	}
+}
+
+const confirmation = "`y` 批准、`n` 拒绝，或 `later 30m` 顺延"
+
 func Hint(r core.HumanRequest) string {
 	switch r.Kind {
 	case "confirm":
-		return "引用本条回复 `y` 批准、`n` 拒绝，或 `later 30m` 顺延"
+		return "引用本条回复 " + confirmation
 	case "choose", "review":
-		var example []string
-		for i := 1; i <= r.Constraints.Min; i++ {
-			example = append(example, fmt.Sprint(i))
-		}
-		return "引用本条回复编号，如 `" + strings.Join(example, ",") + "`"
+		return "引用本条回复编号，如 " + example(r)
 	default:
-		if r.Kind == "ask" || r.AllowFile {
-			return "引用本条回复文字，或发照片、文件、语音（合计 ≤ 8 MiB）"
-		}
-		if r.Multiline {
-			return "引用本条回复文字，可换行"
-		}
-		return "引用本条回复一行文字"
+		return "引用本条回复" + inputHint(r)
 	}
+}
+
+func example(r core.HumanRequest) string {
+	var ids []string
+	for i := 1; i <= r.Constraints.Min; i++ {
+		ids = append(ids, fmt.Sprint(i))
+	}
+	return "`" + strings.Join(ids, ",") + "`"
+}
+
+func inputHint(r core.HumanRequest) string {
+	if r.Kind == "ask" || r.AllowFile {
+		return "文字，或发照片、文件、语音（合计 ≤ 8 MiB）"
+	}
+	if r.Multiline {
+		return "文字，可换行"
+	}
+	return "一行文字"
 }
 
 func Phone(r core.HumanRequest, now time.Time, link string, missing []int) string {

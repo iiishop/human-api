@@ -116,7 +116,11 @@ func (c *client) http(ctx context.Context, path, typ string, data []byte, limit 
 		return nil, offline
 	}
 	defer res.Body.Close()
-	if res.StatusCode != 200 {
+	want := http.StatusOK
+	if c.local && path == "/v2/downloads/start" {
+		want = http.StatusAccepted
+	}
+	if res.StatusCode != want {
 		if res.StatusCode == 401 {
 			c.token = ""
 		}

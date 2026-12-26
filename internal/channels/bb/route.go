@@ -37,7 +37,10 @@ func route(all []core.HumanRequest, ref, text string) (core.HumanRequest, string
 		}
 		code, explicit := strings.CutPrefix(head, "H-")
 		free := (ref != "" || count == 1) && (chosen.Kind == "ask" || chosen.Kind == "input")
-		bare := short.MatchString(code) && (!free || len(code) == 8 || strings.ContainsAny(code, "ABCDEF") && strings.ContainsAny(code, "0123456789"))
+		// In an already targeted text reply even an eight-digit date is data.
+		// An all-numeric code can still be addressed explicitly with H-.
+		looksLikeCode := strings.ContainsAny(code, "ABCDEF") && (len(code) == 8 || strings.ContainsAny(code, "0123456789"))
+		bare := short.MatchString(code) && (!free || looksLikeCode)
 		if explicit || bare {
 			if !short.MatchString(code) {
 				return zero, "", invalid

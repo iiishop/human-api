@@ -31,6 +31,8 @@ const phone = "10000002"
 const private = "synthetic-only-secret"
 
 type fake struct {
+	starts, gets int
+	download     object
 	sync.Mutex
 	t                              *testing.T
 	local, lose, disconnect, wrong bool
@@ -120,11 +122,24 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/media/photo":
 		w.Write(f.uploads[0])
 	case path == "/v2/downloads/start":
+		f.starts++
 		dest := filepath.Join(p["directory"].(string), "phone.png")
+		f.download = object{"status": "pending", "operation_id": p["operation_id"], "origin_identity": ident, "task_id": "task", "planned_path": dest}
+		w.WriteHeader(http.StatusAccepted)
+		reply(f.download)
+	case path == "/v2/downloads/get":
+		f.gets++
+		if p["task_id"] != "task" || f.download == nil {
+			f.t.Error("unexpected task")
+			return
+		}
+		dest := f.download["planned_path"].(string)
 		if e := os.WriteFile(dest, f.uploads[0], 0600); e != nil {
 			f.t.Error(e)
 		}
-		reply(object{"status": "succeeded", "operation_id": p["operation_id"], "origin_identity": ident, "task_id": "task", "actual_path": dest})
+		f.download["status"] = "succeeded"
+		f.download["actual_path"] = dest
+		reply(f.download)
 	case path == "/v2/chat/read_messages" || path == "/conversations/"+phone+"/messages":
 		if f.disconnect {
 			f.disconnect = false
@@ -346,7 +361,19 @@ func TestRoundTrip(t *testing.T) {
 			if !get(ask).Active() || !get(choose).Active() || !get(confirm).Active() || !strings.Contains(strings.Join(f.texts, ""), "3 条") {
 				t.Fatal("unsafe routing")
 			}
-			reply("2026 冬日\n预览", askID)
+			if !strings.Contains(strings.Join(f.texts, "\n"), "[#"+confirm.ShortID+"] 未提交。请引用原提问回 `y` 批准、`n` 拒绝") {
+				t.Error("incorrect confirmation retry target")
+			}
+			reply("n", confirmID)
+			pull()
+			drain()
+			if get(confirm).Status != "rejected" || !strings.Contains(f.texts[len(f.texts)-1], "[#"+confirm.ShortID+"] 已拒绝") || !get(ask).Active() || !get(choose).Active() {
+				t.Fatal("correction did not reject only the original question")
+			}
+			confirm = makeReq(core.Create{Kind: "confirm", Title: "确认归档样张？"})
+			drain()
+			confirmID = f.history[len(f.history)-1]["id"].(string)
+			reply("20261226 冬日\n预览", askID)
 			reply(choose.ShortID[2:]+" 1、3 说明", "")
 			reply("稍后 1h", confirmID)
 			pull()
@@ -354,7 +381,7 @@ func TestRoundTrip(t *testing.T) {
 			open()
 			pull()
 			drain()
-			if get(ask).Response.Text != "2026 冬日\n预览" || get(choose).Response.Note != "说明" || get(confirm).Expires.Sub(confirm.Expires) != time.Hour {
+			if get(ask).Response == nil || get(ask).Response.Text != "20261226 冬日\n预览" || get(choose).Response.Note != "说明" || get(confirm).Expires.Sub(confirm.Expires) != time.Hour {
 				t.Fatal("wrong response")
 			}
 			reply("y", askID)
@@ -400,6 +427,11 @@ func TestRoundTrip(t *testing.T) {
 					t.Fatal("unbound page", e)
 				}
 			}
+			reply("2,5", f.history[start+1]["id"].(string))
+			pull()
+			if !get(review).Active() || !strings.Contains(f.texts[len(f.texts)-1], "请引用原提问，重发全部编号") {
+				t.Error("selection correction")
+			}
 			reply("2,5,7 光影更好", f.history[start+6]["id"].(string))
 			pull()
 			drain()
@@ -408,14 +440,42 @@ func TestRoundTrip(t *testing.T) {
 			}
 			input := makeReq(core.Create{Kind: "input", Title: "请补交打样记录", AllowFile: true})
 			drain()
+			inputID := f.history[len(f.history)-1]["id"].(string)
 			f.appendMsg(phone, machine, "do not submit", "", object{"kind": "attachment", "attachment": media{ID: "invalid", Size: core.MaxBytes + 1}})
 			pull()
 			if !get(input).Active() {
 				t.Fatal("partial result")
 			}
-			f.appendMsg(phone, machine, "", "", object{"kind": "attachment", "attachment": media{ID: "photo", Name: "../unsafe", Size: len(sheet)}})
+			if !strings.Contains(f.texts[len(f.texts)-1], "请引用原提问，重发完整内容") {
+				t.Error("attachment correction")
+			}
+			next := makeReq(core.Create{Kind: "input", Title: "输入批次"})
+			drain()
+			nextID := f.history[len(f.history)-1]["id"].(string)
+			f.appendMsg(phone, machine, "", inputID, object{"kind": "attachment", "attachment": media{ID: "photo", Name: "../unsafe", Size: len(sheet)}})
+			reply("20261226 冬日", nextID)
+			if f.local {
+				pull()
+				pos, err := s.Cursor(a.c.scope)
+				if err != nil || pos != int64(len(f.history)-2) || f.starts != 1 || f.gets != 0 || !get(input).Active() || !get(next).Active() {
+					t.Fatal("pending download advanced cursor")
+				}
+				s.Close()
+				open()
+			}
 			pull()
 			drain()
+			pull()
+			if f.local && (f.starts != 1 || f.gets != 1) {
+				t.Fatal("download replayed")
+			}
+			if got := get(next).Response; got == nil || got.Text != "20261226 冬日" {
+				t.Error("follow-up input lost")
+			}
+			copies, err := filepath.Glob(filepath.Join(dir, "reply-*", "*"))
+			if err != nil || len(copies) != 1 {
+				t.Fatal("expected one delivered file", copies, err)
+			}
 			result := get(input).Response
 			if result == nil || len(result.LocalPaths) != 1 || !strings.HasPrefix(result.LocalPaths[0], dir) {
 				t.Fatal("paths")
@@ -449,5 +509,39 @@ func TestRoundTrip(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLocalDownloadStatus(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c := &client{db: db, local: true, id: identity{machine, "generation", "consumer", 1}, scope: "local", dir: t.TempDir(), secret: private}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p object
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			t.Error(err)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		if r.URL.Path == "/v2/downloads/start" {
+			dest := filepath.Join(p["directory"].(string), "photo.png")
+			if err := os.WriteFile(dest, []byte("image"), 0600); err != nil {
+				t.Error(err)
+				return
+			}
+			json.NewEncoder(w).Encode(object{"identity": c.id, "result": object{"operation_id": p["operation_id"], "origin_identity": c.id, "task_id": "task", "planned_path": dest, "actual_path": dest, "status": "succeeded"}})
+		}
+	}))
+	defer srv.Close()
+	c.base = srv.URL
+	file, err := c.localFile(t.Context(), "instant", "photo", 100)
+	if err != nil || string(file.Data) != "image" {
+		t.Fatal("immediate download", err)
+	}
+	if _, err = c.localFile(t.Context(), "instant", "photo", 100); err != status(http.StatusAccepted) {
+		t.Fatal("unexpected status accepted for get", err)
 	}
 }

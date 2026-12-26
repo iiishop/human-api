@@ -15,6 +15,8 @@ import (
 	"github.com/iiishop/human-api/internal/replyparser"
 )
 
+var errDownloading = errors.New("BB download in progress")
+
 func (c *client) poll(ctx context.Context, in core.Inbound) error {
 	if e := c.reconcile(ctx); e != nil {
 		return e
@@ -40,7 +42,13 @@ func (c *client) poll(ctx context.Context, in core.Inbound) error {
 				return e
 			}
 			if !seen {
-				if e = c.receive(ctx, in, m); e != nil {
+				e = c.receive(ctx, in, m)
+				if e == errDownloading {
+					// Resume this message on the normal poll cadence, without acknowledging
+					// it or allowing later messages to overtake it.
+					return nil
+				}
+				if e != nil {
 					return e
 				}
 			}
@@ -95,9 +103,6 @@ func (c *client) receive(ctx context.Context, in core.Inbound, m message) error 
 			return hint("请引用原消息，用文字或附件回复。")
 		}
 	}
-	if m.Kind == "attachment" && m.Attachment == nil {
-		return hint("附件未完整取回，未提交。请重新引用并发送。")
-	}
 	if m.Attachment != nil {
 		parts = append(parts, *m.Attachment)
 	}
@@ -105,7 +110,11 @@ func (c *client) receive(ctx context.Context, in core.Inbound, m message) error 
 	if r.ID == "" {
 		return hint(why)
 	}
-	invalid := func() error { return hint("[#" + r.ShortID + "] 未提交。" + formatter.Hint(r)) }
+	missing := "[#" + r.ShortID + "] 附件未完整取回，未提交。请引用原提问，重发完整内容。"
+	if m.Kind == "attachment" && m.Attachment == nil {
+		return hint(missing)
+	}
+	invalid := func() error { return hint("[#" + r.ShortID + "] 未提交。" + formatter.Correction(r)) }
 	if len(parts) > 0 && !(r.Kind == "ask" || r.Kind == "input" && r.AllowFile) {
 		return invalid()
 	}
@@ -117,7 +126,7 @@ func (c *client) receive(ctx context.Context, in core.Inbound, m message) error 
 		f, e := c.download(ctx, key, p, remaining)
 		if e != nil {
 			if errors.Is(e, core.Invalid) || e == status(404) || e == status(403) {
-				return hint("[#" + r.ShortID + "] 附件未完整取回，未提交。请重新引用并发送。")
+				return hint(missing)
 			}
 			return e
 		}
@@ -223,6 +232,9 @@ func (c *client) localFile(ctx context.Context, key, id string, limit int) (core
 	}
 	if result.Status == "failed" {
 		return empty, core.Invalid
+	}
+	if result.Status == "pending" || result.Status == "running" {
+		return empty, errDownloading
 	}
 	if result.Status != "succeeded" {
 		return empty, offline
