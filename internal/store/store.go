@@ -41,7 +41,7 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db}
-	_, e = db.Exec(`
+	_, e = db.Exec(channelSchema + `
 CREATE TABLE IF NOT EXISTS signing(id INTEGER PRIMARY KEY, key BLOB);
 INSERT OR IGNORE INTO signing VALUES(1,randomblob(32));
 CREATE TABLE IF NOT EXISTS channels(name TEXT PRIMARY KEY,config TEXT NOT NULL);
@@ -64,6 +64,7 @@ CREATE INDEX IF NOT EXISTS delivery_order ON outbox(owner,name,seq);
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
 func encode(v any) string {
 	b, e := json.Marshal(v)
 	if e != nil {
@@ -104,6 +105,7 @@ func readChannels(db queryer) (Routes, error) {
 }
 
 func (s *Store) Channels() (Routes, error) { return readChannels(s.db) }
+
 func files(tx *sql.Tx, id string, items []core.Attachment) error {
 	for i, f := range items {
 		key := uuid.NewString()
@@ -140,7 +142,7 @@ func commit(tx *sql.Tx, r core.HumanRequest, routes Routes, event string) error 
 		return e
 	}
 	for n, c := range routes {
-		if event == "resolution" && n == r.Via {
+		if event == "resolution" && n == r.Via && !c.Receipts {
 			continue
 		}
 		if _, e = tx.Exec("INSERT INTO outbox(seq,name,owner,config) VALUES(?,?,?,?)", seq, n, r.ID, encode(c)); e != nil {
@@ -216,13 +218,14 @@ func (s *Store) Create(c core.Create) (r core.HumanRequest, err error) {
 	return r, commit(tx, r, routes, "request")
 }
 
-func (s *Store) token(r core.HumanRequest, channel string) string {
+func (s *Store) ChannelToken(r core.HumanRequest, channel string) string {
 	m := hmac.New(sha256.New, s.key)
 	m.Write([]byte(r.ID + "|" + r.Updated.Format(time.RFC3339Nano) + "|" + channel))
 	return hex.EncodeToString(m.Sum(nil))
 }
 
 func (s *Store) Get(id string) (core.HumanRequest, error) { return s.Apply(core.Reply{ID: id}, "") }
+
 func (s *Store) Apply(a core.Reply, via string) (r core.HumanRequest, err error) {
 	// BEGIN IMMEDIATE serializes the read/check/write even across connections.
 	tx, e := s.db.Begin()
@@ -239,6 +242,16 @@ func (s *Store) Apply(a core.Reply, via string) (r core.HumanRequest, err error)
 	}
 	now := time.Now().UTC()
 	if !r.Active() {
+		if via == "" && r.Response != nil {
+			var paths string
+			e = tx.QueryRow("SELECT paths FROM consumed WHERE owner=? AND paths!='null'", r.ID).Scan(&paths)
+			if e == nil {
+				e = json.Unmarshal([]byte(paths), &r.Response.LocalPaths)
+			}
+			if e != nil && e != sql.ErrNoRows {
+				return r, e
+			}
+		}
 		if via != "" {
 			return r, core.Conflict
 		}
@@ -264,11 +277,16 @@ func (s *Store) Apply(a core.Reply, via string) (r core.HumanRequest, err error)
 		return r, nil
 	}
 	if via != "local" {
-		if _, ok := routes[via]; !ok || !hmac.Equal([]byte(a.Token), []byte(s.token(r, via))) || a.Action == "cancel" {
+		if _, ok := routes[via]; !ok || !hmac.Equal([]byte(a.Token), []byte(s.ChannelToken(r, via))) || a.Action == "cancel" {
 			return r, core.Forbidden
 		}
 	} else if a.Action != "cancel" && !routes[via].Enabled {
 		return r, core.Forbidden
+	}
+	if a.Checkpoint != nil {
+		if e = checkpoint(tx, r.ID, a.Checkpoint); e != nil {
+			return r, e
+		}
 	}
 	if e = r.Validate(a.Response); e != nil {
 		return r, e

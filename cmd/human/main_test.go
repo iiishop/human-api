@@ -77,6 +77,13 @@ func start(t *testing.T) service {
 	t.Cleanup(func() {
 		stop()
 		p.Wait()
+		if strings.Contains(logs.String(), "synthetic-cli-secret") {
+			t.Error("BB credential in server logs")
+			return
+		}
+		if t.Name() == "TestBBCLI" && !strings.Contains(logs.String(), "BB receive failed") {
+			t.Error("disconnect not exercised")
+		}
 		if strings.Contains(logs.String(), "DATA RACE") {
 			t.Error(logs.String())
 		}

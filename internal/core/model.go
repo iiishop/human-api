@@ -68,6 +68,8 @@ type Annotation struct {
 }
 
 type Response struct {
+	Note        string       `json:"note,omitempty"`
+	LocalPaths  []string     `json:"local_paths,omitempty"`
 	Action      string       `json:"action"`
 	Text        string       `json:"text,omitempty"`
 	Selected    []int        `json:"selected,omitempty"`
@@ -77,6 +79,7 @@ type Response struct {
 }
 
 type Reply struct {
+	Checkpoint *Checkpoint `json:"-"`
 	Response
 	ID    string `json:"id,omitempty"`
 	By    string `json:"answered_by,omitempty"`
@@ -84,6 +87,7 @@ type Reply struct {
 }
 
 func (r HumanRequest) Active() bool { return r.Status == "pending" || r.Status == "snoozed" }
+
 func Files(files []Attachment) error {
 	total := 0
 	for _, f := range files {
@@ -151,6 +155,9 @@ func (c *Create) Prepare() (time.Duration, error) {
 }
 
 func (r HumanRequest) Validate(a Response) error {
+	if len(a.LocalPaths) > 0 || a.Note != "" && (len(r.Options) == 0 || a.Action != "answer") {
+		return Invalid
+	}
 	if Files(a.Attachments) != nil {
 		return Invalid
 	}
