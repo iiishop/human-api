@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/iiishop/human-api/internal/core"
@@ -88,41 +89,63 @@ func (w Webhook) SendResolution(ctx context.Context, c core.Config, d core.Deliv
 	return w.SendRequest(ctx, c, d)
 }
 
+func send(ctx context.Context, a core.ChannelAdapter, c core.Config, d core.Delivery) error {
+	if a == nil {
+		return core.Invalid
+	}
+	switch d.Event {
+	case "request":
+		return a.SendRequest(ctx, c, d)
+	case "reminder":
+		return a.SendReminder(ctx, c, d)
+	case "resolution":
+		return a.SendResolution(ctx, c, d)
+	default:
+		return core.Invalid
+	}
+}
+
 func Dispatch(ctx context.Context, s *store.Store, reg core.ChannelRegistry) {
+	const maxInFlight = 16
 	ticker := time.NewTicker(30 * time.Millisecond)
 	defer ticker.Stop()
+	// One scheduler owns the in-flight keys until each worker finishes its ack.
+	active := make([]store.DeliveryKey, 0, maxInFlight)
+	done := make(chan store.DeliveryKey, maxInFlight)
 	for ctx.Err() == nil {
-		d, c, e := s.Pending()
-		if e != nil {
-			if !errors.Is(e, sql.ErrNoRows) {
-				log.Print("outbox read failed: ", e)
+		if len(active) < maxInFlight {
+			d, c, err := s.Pending(active...)
+			if err == nil {
+				key := store.DeliveryKey{Sequence: d.Sequence, Channel: d.Channel}
+				active = append(active, key)
+				go func() {
+					err := send(ctx, reg[c.Type], c, d)
+					if err != nil {
+						log.Printf("delivery %d to %s failed, retry scheduled", d.Sequence, d.Channel)
+					}
+					if err := s.Ack(d, err == nil); err != nil {
+						log.Printf("outbox ack %d to %s failed: %v", d.Sequence, d.Channel, err)
+						select {
+						case <-ctx.Done():
+							return
+						case <-time.After(time.Second):
+						}
+					}
+					done <- key
+				}()
+				continue
 			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-			continue
-		}
-		a := reg[c.Type]
-		if a == nil {
-			e = core.Invalid
-		} else {
-			switch d.Event {
-			case "request":
-				e = a.SendRequest(ctx, c, d)
-			case "reminder":
-				e = a.SendReminder(ctx, c, d)
-			case "resolution":
-				e = a.SendResolution(ctx, c, d)
+			if !errors.Is(err, sql.ErrNoRows) {
+				log.Print("outbox read failed: ", err)
 			}
 		}
-		if e != nil {
-			log.Printf("delivery %d to %s failed, retry scheduled", d.Sequence, d.Channel)
-		}
-		if err := s.Ack(d, e == nil); err != nil {
-			log.Print("outbox ack failed: ", err)
-			<-ticker.C
+		select {
+		case <-ctx.Done():
+			return
+		case key := <-done:
+			i := slices.Index(active, key)
+			active = slices.Delete(active, i, i+1)
+		case <-ticker.C:
 		}
 	}
 }

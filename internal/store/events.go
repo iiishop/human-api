@@ -17,11 +17,20 @@ func (s *Store) Next(after int64) (seq int64, event, body string, e error) {
 	return
 }
 
-func (s *Store) Pending() (d core.Delivery, c core.Config, e error) {
+type DeliveryKey struct {
+	Sequence int64
+	Channel  string
+}
+
+// Pending excludes active sends without removing them from the durable queue.
+// A later event on the same request and channel must still wait for its predecessor.
+func (s *Store) Pending(active ...DeliveryKey) (d core.Delivery, c core.Config, e error) {
 	var body, config string
 	e = s.db.QueryRow(`SELECT seq,name,config,event,body FROM outbox o JOIN changes USING(seq)
 WHERE retry<=? AND NOT EXISTS(SELECT 1 FROM outbox prev WHERE prev.owner=o.owner AND prev.name=o.name AND prev.seq<o.seq)
-ORDER BY seq LIMIT 1`, time.Now().UnixMilli()).Scan(&d.Sequence, &d.Channel, &config, &d.Event, &body)
+AND NOT EXISTS (SELECT 1 FROM json_each(?) a
+  WHERE a.value ->> 'Sequence' = o.seq AND a.value ->> 'Channel' = o.name)
+ORDER BY seq LIMIT 1`, time.Now().UnixMilli(), encode(active)).Scan(&d.Sequence, &d.Channel, &config, &d.Event, &body)
 	if e != nil {
 		return
 	}

@@ -172,7 +172,9 @@ func (s *Store) Create(c core.Create) (r core.HumanRequest, err error) {
 			if !hmac.Equal(prev, digest[:]) {
 				return r, core.Conflict
 			}
-			tx.Rollback()
+			if e = tx.Rollback(); e != nil {
+				return r, e
+			}
 			return s.Get(id)
 		}
 		if !errors.Is(e, sql.ErrNoRows) {
