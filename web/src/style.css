@@ -428,6 +428,10 @@ dialog[open] {
   display: grid;
   gap: 16px;
 }
+#studio-limit {
+  flex-basis: 100%;
+  scroll-margin-block: 12px;
+}
 dialog::backdrop {
   background: #0c243f99;
 }
@@ -504,6 +508,8 @@ aside {
 .digit {
   display: inline-block;
   font-weight: bold;
+}
+.digit.roll {
   animation: roll 0.15s var(--ease);
 }
 .fade {

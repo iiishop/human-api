@@ -203,6 +203,10 @@ function Studio({
   close: () => void;
 }) {
   const modal = useRef<HTMLDialogElement>(null);
+  const limit = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (warning) limit.current?.scrollIntoView({ block: "nearest" });
+  }, [warning]);
   const [index, show] = useState(start),
     [mode, tool] = useState("浏览"),
     [view, zoom] = useState(fit);
@@ -398,9 +402,21 @@ function Studio({
           </button>
         )}
         {!readonly && !comparing && (
-          <button aria-pressed={selected} onClick={() => toggle(index)}>
+          <button
+            aria-pressed={selected}
+            aria-describedby={warning ? "studio-limit" : undefined}
+            onClick={() => {
+              toggle(index);
+              limit.current?.scrollIntoView({ block: "nearest" });
+            }}
+          >
             {selected ? "取消选择" : annotate ? "选入并批注" : "选入"}
           </button>
+        )}
+        {warning && (
+          <strong id="studio-limit" ref={limit} role="alert">
+            {warning}
+          </strong>
         )}
       </div>
       <div className={"studio " + (comparing ? "compare" : "")}>
@@ -519,7 +535,7 @@ function Studio({
           </aside>
         )}
       </div>
-      <div role="alert">{msg || warning}</div>
+      <div role="alert">{msg}</div>
     </dialog>
   );
 }

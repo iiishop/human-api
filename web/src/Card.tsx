@@ -1,5 +1,5 @@
 import { notify } from "./Notices";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
   active,
@@ -17,7 +17,14 @@ import {
 } from "./model";
 import { Gallery } from "./Gallery";
 import { Audit, Files, Diff } from "./Details";
+export type Submission = {
+  outcome: "sending" | "accepted" | "unknown" | "idle";
+  progress?: number;
+  error?: string;
+};
 type Props = {
+  submission?: Submission;
+  report: (id: string, value: Submission) => void;
   instant: boolean;
   sharedTitle: boolean;
   sending: Set<string>;
@@ -134,6 +141,8 @@ export function Card({
   instant,
   sharedTitle,
   sending,
+  submission,
+  report,
   r,
   d,
   now,
@@ -143,7 +152,7 @@ export function Card({
   single,
   next,
 }: Props) {
-  const [warning, warn] = useState(""),
+  const [selectionWarning, warn] = useState(""),
     [panel, setPanel] = useState(""),
     [duration, setDuration] = useState(30);
   useEffect(() => {
@@ -159,16 +168,15 @@ export function Card({
     );
   }
   const [diffReady, ready] = useState(!r.diff_index);
-  const [progress, setProgress] = useState(0),
-    [busy, lock] = useState(false);
+  const { outcome = "idle", progress = 0 } = submission ?? {};
+  const busy = outcome === "sending" || outcome === "accepted";
+  const warning = selectionWarning || submission?.error || "";
   const result = useRef<HTMLHeadingElement>(null);
   const done = !active(r),
     can = r.channels.includes("local") && !done;
   const wasActive = useRef(active(r));
   const [hadDraft, rememberDraft] = useState(false);
-  const [outcome, record] = useState<
-    "idle" | "sending" | "accepted" | "unknown"
-  >("idle");
+
   useEffect(() => {
     if (
       done &&
@@ -181,6 +189,16 @@ export function Card({
   const { min, max, ordered, require_annotate } = r.selection_constraints;
   const { error, annotations } = validate(d, r);
   const count = d.selected.length;
+  const previousCount = useRef(count);
+  const digit = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    // Removing keyboard/reduced-motion overrides must not restart a finished roll.
+    digit.current?.classList.toggle(
+      "roll",
+      !instant && previousCount.current !== count,
+    );
+    previousCount.current = count;
+  }, [count, instant]);
   const review = r.kind === "review",
     confirm = r.kind === "confirm",
     upload = r.kind === "ask" || r.allow_file;
@@ -202,10 +220,9 @@ export function Card({
   async function send(action: string) {
     if (disabled || !can || sending.has(r.id)) return;
     sending.add(r.id);
-    record("sending");
-    lock(true);
+    report(r.id, { outcome: "sending" });
     warn("");
-    setProgress(0);
+
     try {
       const body =
         action === "snooze"
@@ -219,32 +236,29 @@ export function Card({
                   text: d.text,
                   attachments: await Promise.all(d.files.map(encode)),
                 };
-      const status = await respond(r, body, setProgress);
-      record(
-        status === 200 && action !== "snooze"
-          ? "accepted"
-          : status === 0 || status >= 500
-            ? "unknown"
-            : "idle",
+      const status = await respond(r, body, (progress) =>
+        report(r.id, { outcome: "sending", progress }),
       );
       setPanel("");
-      if (status === 200)
+      if (status === 200) {
+        report(r.id, { outcome: action === "snooze" ? "idle" : "accepted" });
         notify(r.short_id + (action === "snooze" ? " 已延迟" : " 已提交"));
-      else
-        warn(
-          status === 409
-            ? "请求已变化，正在核对结果"
-            : status === 400
-              ? "未提交，请检查输入及文件"
-              : "结果未知，正在核对，请勿重发",
-        );
+      } else {
+        const unknown = status === 0 || status >= 500;
+        report(r.id, {
+          outcome: unknown ? "unknown" : "idle",
+          error: unknown
+            ? "结果未知，正在核对，请勿重发"
+            : status === 409
+              ? "请求已变化，正在核对结果"
+              : "未提交，请检查输入及文件",
+        });
+      }
       refresh();
     } catch {
-      record("idle");
-      warn("读取失败，请重新选择文件");
+      report(r.id, { outcome: "idle", error: "读取失败，请重新选择文件" });
     } finally {
       sending.delete(r.id);
-      lock(false);
     }
   }
   function addFiles(list: FileList | null) {
@@ -329,7 +343,7 @@ export function Card({
       )}
       {(!review || done) && <Files r={r} files={r.attachments} />}
       {!can && !done && <p>请在指定通道答复 · {r.channels.join("、")}</p>}
-      <fieldset disabled={busy} className="stack">
+      <fieldset disabled={busy && !done} className="stack">
         {r.options && (
           <strong>
             从 {r.options.length} {review ? "张" : "项"}选{" "}
@@ -409,7 +423,12 @@ export function Card({
           {r.options && (
             <div aria-live="polite">
               已选{" "}
-              <b key={count} className="digit">
+              <b
+                ref={digit}
+                key={count}
+                className="digit"
+                onAnimationEnd={(e) => e.currentTarget.classList.remove("roll")}
+              >
                 {count}
               </b>
               /{max}{" "}

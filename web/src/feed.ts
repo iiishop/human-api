@@ -10,7 +10,7 @@ export function useFeed(single: string, current: string) {
     [version, retry] = useState(0);
   const [delivery, setDelivery] = useState<Record<string, string[]>>({});
   const [now, tick] = useState(Date.now);
-  const refresh = useRef(() => {});
+  const refresh = useRef<(background?: boolean) => void>(() => {});
   useEffect(() => {
     const interval = setInterval(() => tick(Date.now()), 1000);
     return () => clearInterval(interval);
@@ -26,7 +26,11 @@ export function useFeed(single: string, current: string) {
       setDelivery({});
       setSync("请重新核对访问权限");
     }
-    async function load() {
+    // Periodic reads yield to the current snapshot. Explicit refreshes and events still supersede it.
+    let reading = false;
+    async function load(background = false) {
+      if (background && reading) return;
+      reading = true;
       const epoch = ++seq;
       const valid = () => !disposed && epoch === seq;
       try {
@@ -51,7 +55,7 @@ export function useFeed(single: string, current: string) {
         if (connected && navigator.onLine)
           setSync(polling ? "定时同步" : "实时同步");
         if (!single)
-          api<Record<string, string[]>>("/api/deliveries")
+          await api<Record<string, string[]>>("/api/deliveries")
             .then((d) => {
               if (valid()) setDelivery(d);
             })
@@ -63,11 +67,14 @@ export function useFeed(single: string, current: string) {
           if ([401, 403, 404].includes(Number(e))) clear();
           else setSync("无法读取，请重试");
         }
+      } finally {
+        if (valid()) reading = false;
       }
     }
     refresh.current = load;
     const lost = () => {
       seq++;
+      reading = false;
       setSync("连接中断，正在重连");
     };
     const disconnect = subscribe((state, id) => {
@@ -80,7 +87,7 @@ export function useFeed(single: string, current: string) {
       if (state === "open" || state === "poll") {
         polling = state === "poll";
         connected = true;
-        load();
+        load(polling);
         return;
       }
       if (!single || single === id || single.toLowerCase().startsWith("h-"))
@@ -114,7 +121,7 @@ export function useFeed(single: string, current: string) {
   const online = sync === "实时同步" || sync === "定时同步";
   useEffect(() => {
     if (expired && online) {
-      const timer = setTimeout(() => refresh.current(), 500);
+      const timer = setTimeout(() => refresh.current(true), 500);
       return () => clearTimeout(timer);
     }
   }, [expired, Math.floor(now / 2000), online]);

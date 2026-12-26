@@ -789,3 +789,167 @@ test("narrow channel editor focuses and returns to its trigger", async ({
     await expect(trigger).toBeInViewport();
   }
 });
+
+function barrier() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { resolve, promise };
+}
+
+for (const competing of [false, true]) {
+  test(
+    "switch cards during POST, winner " + (competing ? "other" : "here"),
+    async ({ page, context }) => {
+      const a = await human("ask", "甲", "--channel", "local", "--async");
+      await human("ask", "乙", "--channel", "local", "--async");
+      await page.goto(url);
+      const row = (title: string) =>
+        page.locator(".entry").filter({ hasText: title });
+      await row("甲").click();
+      const input = page.getByLabel("你的答复");
+      await input.fill("本页内容");
+      const gate = barrier();
+      const held = barrier();
+      await page.route("**/respond", async (route) => {
+        held.resolve();
+        await gate.promise;
+        await route.continue();
+      });
+      await button(page, "提交答复").click();
+      await held.promise;
+      await row("乙").click();
+      await input.fill("乙的草稿");
+      await row("甲").click();
+      await expect(input).toHaveValue("本页内容");
+      await expect.soft(input).toBeDisabled({ timeout: 500 });
+      await expect.soft(page.getByText("提交中")).toBeVisible({ timeout: 500 });
+      if (competing) {
+        const other = await context.newPage();
+        await other.goto(url + "/r/" + a.id);
+        await other.getByLabel("你的答复").fill("他窗内容");
+        await button(other, "提交答复").click();
+        await expect(page.locator(".result")).toContainText("他窗内容");
+      }
+      const receipt = page.waitForResponse((res) =>
+        res.url().endsWith("/respond"),
+      );
+      gate.resolve();
+      expect((await receipt).status()).toBe(competing ? 409 : 200);
+      const winner = competing ? "他窗内容" : "本页内容";
+      await expect(page.locator(".result")).toContainText(winner);
+      expect((await human("status", a.id)).response_json?.text).toBe(winner);
+      await expect(page.getByText("本页草稿未提交")).toHaveCount(
+        competing ? 1 : 0,
+        { timeout: 800 },
+      );
+      await row("乙").click();
+      await expect(input).toHaveValue("乙的草稿");
+    },
+  );
+}
+
+test("slow fallback reads finish without starving and cannot roll back a winner", async ({
+  page,
+  context,
+}) => {
+  const r = await human("confirm", "Slow", "--channel", "local", "--async");
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "SharedWorker", { value: undefined });
+  });
+  let reads = 0;
+  const delayedRead = barrier();
+  const release = barrier();
+  await page.route("**/api/requests/" + r.id, async (route) => {
+    const response = await route.fetch();
+    const n = ++reads;
+    if (n <= 2) await new Promise((done) => setTimeout(done, 3500));
+    if (n === 3) {
+      delayedRead.resolve();
+      await release.promise;
+    }
+    await route.fulfill({ response });
+  });
+  await page.goto(url + "/r/" + r.id);
+  await expect(button(page, "批准")).toBeEnabled({ timeout: 8100 });
+  await expect(page.locator(".sync")).toContainText("定时同步");
+  await delayedRead.promise;
+  await expect(button(page, "批准")).toBeEnabled();
+  await context.setOffline(true);
+  await expect(button(page, "批准")).toBeDisabled();
+  await human("respond", r.id, "--action", "approve");
+  await context.setOffline(false);
+  await expect(page.locator(".result")).toContainText("已批准");
+  const stale = page.waitForResponse((response) =>
+    response.url().endsWith(r.id),
+  );
+  release.resolve();
+  await stale;
+  await expect(page.locator(".result")).toContainText("已批准");
+  await expect(button(page, "批准")).toHaveCount(0);
+});
+
+for (const [width, height] of [
+  [390, 844],
+  [320, 640],
+]) {
+  test("dialog limit at 32px root " + width, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await openGallery(page);
+    await page.evaluate(
+      () => (document.documentElement.style.fontSize = "32px"),
+    );
+    for (const i of [3, 1]) await button(page, "选图 " + i).click();
+    await button(page, "放大图 2").click();
+    const add = button(page, "选入并批注");
+    await add.click();
+    const dialog = page.locator("dialog");
+    const warning = dialog.getByText(/已选满 2 张/);
+    await expect.soft(warning).toBeInViewport({ ratio: 1, timeout: 800 });
+    const rect = (await warning.boundingBox())!;
+    const btn = (await add.boundingBox())!;
+    expect.soft(rect.y - btn.y - btn.height).toBeLessThanOrEqual(12);
+    expect(rect.y).toBeGreaterThanOrEqual(btn.y + btn.height);
+    if (process.env.CAPTURES)
+      await page.screenshot({
+        path: process.env.CAPTURES + "/" + width + "-dialog-limit.png",
+      });
+    await button(page, "下一张").click();
+    await expect(dialog.getByText(/已选满/)).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(page.locator("footer")).toContainText("图 3、1");
+  });
+}
+test("digit rolls only on pointer count changes", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openGallery(page);
+  const digit = page.locator(".digit");
+  const finish = () =>
+    digit.evaluate((el) =>
+      Promise.all(el.getAnimations().map((a) => a.finished)),
+    );
+  await finish();
+  await page.evaluate(() =>
+    document.addEventListener("animationstart", (e) => {
+      if (e.animationName === "roll")
+        document.body.dataset.rolls = String(
+          Number(document.body.dataset.rolls || 0) + 1,
+        );
+    }),
+  );
+  for (const i of [3, 1]) {
+    await button(page, "选图 " + i).click();
+    await finish();
+  }
+  await expect(page.locator("body")).toHaveAttribute("data-rolls", "2");
+  await page.keyboard.press("Tab");
+  await page.locator("article h2").first().click();
+  await finish();
+  await expect(page.locator("body")).toHaveAttribute("data-rolls", "2", {
+    timeout: 500,
+  });
+  await button(page, "✓ 已选图 1").press("Space");
+  await finish();
+  await expect(page.locator("body")).toHaveAttribute("data-rolls", "2");
+});

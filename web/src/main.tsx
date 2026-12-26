@@ -16,7 +16,7 @@ import {
   type Item,
 } from "./model";
 import { useFeed } from "./feed";
-import { Card } from "./Card";
+import { Card, type Submission } from "./Card";
 import { Channels } from "./Channels";
 import { Copy } from "./Details";
 import "./style.css";
@@ -27,7 +27,14 @@ const historyPage = location.pathname === "/history",
 const example = 'human ask "预览版叫什么？"';
 const wide = matchMedia("(min-width:63rem)");
 function App() {
+  // A submission outlives the keyed card. Keep only transport state here, never the reply body.
   const sending = useRef(new Set<string>());
+  const [submissions, setSubmissions] = useState<Record<string, Submission>>(
+    {},
+  );
+  function report(key: string, submission: Submission) {
+    setSubmissions((prev) => ({ ...prev, [key]: submission }));
+  }
   const [id, pick] = useState(single),
     [drafts, save] = useState<Record<string, Draft>>({});
   const { rows, online, now, delivery, sync, last, retry, refresh } = useFeed(
@@ -97,6 +104,7 @@ function App() {
     }
     if (sync.includes("权限")) {
       save({});
+      setSubmissions({});
       pick(single);
       freeze([]);
       initial.current = true;
@@ -111,6 +119,20 @@ function App() {
         ),
       );
   }, [rows]);
+  useEffect(() => {
+    const activeIds = new Set(rows.filter(active).map((r) => r.id));
+    setSubmissions((prev) => {
+      const keep = Object.entries(prev).filter(
+        ([key, entry]) =>
+          entry.outcome === "sending" ||
+          key === current?.id ||
+          activeIds.has(key),
+      );
+      return keep.length === Object.keys(prev).length
+        ? prev
+        : Object.fromEntries(keep);
+    });
+  }, [rows, current?.id]);
   useEffect(() => {
     function before(e: BeforeUnloadEvent) {
       e.preventDefault();
@@ -147,6 +169,8 @@ function App() {
       instant={reduced}
       sharedTitle={!desktop && !single && !reduced}
       sending={sending.current}
+      submission={submissions[current.id]}
+      report={report}
       key={id}
       r={current}
       now={now}
