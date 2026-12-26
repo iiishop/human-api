@@ -1,0 +1,18 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check repository contents
+        run: |
+          if git ls-files | grep -Ei '(^|/)evidence/|\.(db|sqlite[0-9]*)(-.*)?$|\.md$' | grep -Ev '^(README|AGENTS|CLAUDE)\.md$'; then exit 1; fi
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: go build ./cmd/human
