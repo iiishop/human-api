@@ -41,7 +41,7 @@ ORDER BY seq LIMIT 1`, time.Now().UnixMilli(), encode(active)).Scan(&d.Sequence,
 		return
 	}
 	if d.Request.Active() {
-		d.Token = s.token(d.Request, d.Channel)
+		d.Token = s.ChannelToken(d.Request, d.Channel)
 	}
 	return
 }

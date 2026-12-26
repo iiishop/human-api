@@ -314,6 +314,14 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request) {
 			c.Type = n
 		}
 		a := s.Registry[c.Type]
+		// A process-managed route cannot be aliased or replaced by a PUT.
+		type managed interface{ Managed() bool }
+		for _, adapter := range []core.ChannelAdapter{a, s.Registry[n]} {
+			if m, ok := adapter.(managed); ok && m.Managed() {
+				send(w, nil, core.Forbidden)
+				return
+			}
+		}
 		if (n == "local") != (c.Type == "local") || a == nil || a.ValidateConfig(c) != nil {
 			send(w, nil, core.Invalid)
 			return

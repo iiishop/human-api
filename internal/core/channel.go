@@ -3,11 +3,12 @@ package core
 import "context"
 
 type Config struct {
-	Type    string            `json:"type"`
-	Enabled bool              `json:"enabled"`
-	URL     string            `json:"url,omitempty"`
-	Secret  string            `json:"secret,omitempty"`
-	Fields  map[string]string `json:"fields,omitempty"`
+	Receipts bool              `json:"receipts,omitempty"`
+	Type     string            `json:"type"`
+	Enabled  bool              `json:"enabled"`
+	URL      string            `json:"url,omitempty"`
+	Secret   string            `json:"secret,omitempty"`
+	Fields   map[string]string `json:"fields,omitempty"`
 }
 
 type Delivery struct {
@@ -38,4 +39,12 @@ func Registry(adapters ...ChannelAdapter) ChannelRegistry {
 		r[a.Name()] = a
 	}
 	return r
+}
+
+// Checkpoint is provided only by a trusted inbound worker. Its cursor and
+// response are committed together. Local paths stay off the delivery stream.
+type Checkpoint struct {
+	Scope, Event string
+	Position     int64
+	Paths        []string
 }

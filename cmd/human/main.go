@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -54,21 +53,14 @@ func (c client) submit(ctx context.Context, q core.Create, async bool) (r core.H
 	return
 }
 
-func serve(addr, path, root string) error {
+func serve(addr, path, root, public string) error {
 	host, _, e := net.SplitHostPort(addr)
 	if e != nil || !net.ParseIP(host).IsLoopback() {
 		return errors.New("use a loopback IP and port")
 	}
-	if path == "" {
-		base, e := os.UserConfigDir()
-		if e != nil {
-			return e
-		}
-		dir := filepath.Join(base, "human-api")
-		if e = os.MkdirAll(dir, 0700); e != nil {
-			return e
-		}
-		path = filepath.Join(dir, "human.db")
+	path, e = database(path)
+	if e != nil {
+		return e
 	}
 	l, e := net.Listen("tcp", addr)
 	if e != nil {
@@ -81,6 +73,9 @@ func serve(addr, path, root string) error {
 	}
 	defer s.Close()
 	app := api.Server{Store: s, Registry: core.Registry(channels.Local{}, channels.Webhook{})}
+	if e = configureBB(s, app.Registry, path, public); e != nil {
+		return e
+	}
 	if root != "" {
 		app.Root, e = os.OpenRoot(root)
 		if e != nil {
@@ -119,6 +114,7 @@ func run(args []string) (int, error) {
 	q.Kind = op
 	server := f.String("server", "http://127.0.0.1:8787", "service URL")
 	listen := f.String("listen", "127.0.0.1:8787", "loopback IP:port")
+	public := f.String("public-url", "", "HTTPS base for recipient-authorized request cards")
 	db := f.String("db", "", "SQLite file")
 	root := f.String("attachment-root", "", "allow path registration under this directory")
 	output := f.String("output", "json", "output format")
@@ -143,7 +139,7 @@ func run(args []string) (int, error) {
 	f.StringVar(&a.Text, "text", "", "answer text")
 	f.StringVar(&a.By, "by", "", "responder")
 	f.StringVar(&a.Duration, "duration", "", "snooze duration")
-	f.IntSliceVar(&a.Selected, "select", nil, "indices for respond or count for review")
+	f.IntSliceVar(&a.Selected, "select", nil, "indices for respond or count for choose/review")
 	raw := f.String("json", "", "response JSON")
 	if e := f.Parse(args[1:]); e != nil {
 		if errors.Is(e, pflag.ErrHelp) {
@@ -157,6 +153,14 @@ func run(args []string) (int, error) {
 	c := client(strings.TrimSuffix(*server, "/"))
 	ctx := context.Background()
 	switch op {
+	case "channel":
+		if f.NArg() != 2 || f.Arg(0) != "test" || f.Arg(1) != "bb" {
+			return 1, core.Invalid
+		}
+		if e := testBB(ctx, *db); e != nil {
+			return 1, e
+		}
+		return 0, nil
 	case "serve":
 		if f.Changed("server") && !f.Changed("listen") {
 			u, err := url.Parse(*server)
@@ -165,7 +169,7 @@ func run(args []string) (int, error) {
 			}
 			*listen = u.Host
 		}
-		return 0, serve(*listen, *db, *root)
+		return 0, serve(*listen, *db, *root, *public)
 	case "mcp":
 		return 0, mcpServe(ctx, c)
 	case "list":
@@ -182,6 +186,8 @@ func run(args []string) (int, error) {
 	if op == "review" {
 		q.Title = "Review"
 		*paths = append(f.Args(), *paths...)
+	}
+	if op == "choose" || op == "review" {
 		if len(a.Selected) > 0 {
 			if len(a.Selected) != 1 || a.Selected[0] < 1 {
 				return 1, core.Invalid
@@ -192,6 +198,9 @@ func run(args []string) (int, error) {
 	}
 	if *multi && q.Constraints.Max == 0 {
 		q.Constraints.Max = len(q.Options)
+		if op == "review" {
+			q.Constraints.Max = len(*paths)
+		}
 	}
 	if *diff != "" {
 		*paths = append(*paths, *diff)
