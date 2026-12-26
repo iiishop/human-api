@@ -1,0 +1,7 @@
+/human
+/human.exe
+*.sqlite*
+*.db
+*.db-*
+.env
+/dist/
